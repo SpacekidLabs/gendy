@@ -1,0 +1,5 @@
+    Blocking waiting for file lock on build directory
+   Compiling gendy-dsp v0.1.0 (/Users/user/Documents/ChatGPT/Gendy/crates/gendy-dsp)
+    Finished `release` profile [optimized] target(s) in 3.07s
+     Running `target/release/examples/render artifacts/gendy-demo.wav`
+artifacts/gendy-demo.wav: 24s stereo / 48 kHz; peak -13.42 dBFS; RMS -28.51 dBFS; rendered in 0.35s
