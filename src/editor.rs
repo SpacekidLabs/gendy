@@ -269,6 +269,7 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
                 .on_hover_text("Hold the waveform's current shape. Notes and envelopes keep playing.").clicked() {
                 change(setter,&p.freeze,!p.freeze.value());
             }
+            view.browser.chance(ui,&p,setter,&shared,[rect(815.,28.,64.,32.),rect(885.,28.,50.,32.)]);
             tinted_button(ui,rect(941.,28.,32.,32.),"?",BG).on_hover_text(
                 "GENDY · A living waveform\nPlay MIDI, or press Drone: it holds the last note you played.\nDrag the mutation field to change time and amplitude drift.\nDrag or scroll knobs; Shift gives fine control. Double-click resets.\nAdvanced and Interact open the extended synthesis controls.");
 

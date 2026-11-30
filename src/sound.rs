@@ -141,6 +141,28 @@ pub fn apply(setter: &ParamSetter, values: &[Value]) {
         }
     }
 }
+/// The way back from Randomise: earlier sounds, with whatever label belongs to each.
+pub struct History<T>(Vec<(Vec<Value>, T)>);
+impl<T> Default for History<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+impl<T> History<T> {
+    const STEPS: usize = 100;
+    pub fn push(&mut self, values: Vec<Value>, label: T) {
+        if self.0.len() == Self::STEPS {
+            self.0.remove(0);
+        }
+        self.0.push((values, label));
+    }
+    pub fn pop(&mut self) -> Option<(Vec<Value>, T)> {
+        self.0.pop()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 /// Whether the parameters have these values now.
 pub fn matches(values: &[Value]) -> bool {
     values.iter().all(|v| {
@@ -251,6 +273,43 @@ pub(crate) mod tests {
             let values = p.sound(&gendy_dsp::factory_preset(i));
             assert_eq!(matches(&values), i == 0);
         }
+    }
+    #[test]
+    fn back_returns_exactly_to_earlier_sounds_several_steps() {
+        let p = GendyParams::default();
+        let mut history = History::default();
+        let mut sounds = vec![current(&p)];
+        for seed in 0..5 {
+            sounds.push(p.sound(&gendy_dsp::random_sound(seed)));
+        }
+        for (i, sound) in sounds.iter().enumerate() {
+            history.push(sound.clone(), i);
+        }
+        for (i, sound) in sounds.iter().enumerate().rev() {
+            let (values, label) = history.pop().unwrap();
+            assert_eq!(label, i);
+            let host = Host::default();
+            apply(&ParamSetter::new(&host), &values);
+            let calls = host.calls.into_inner().unwrap();
+            assert_gestures(&calls);
+            // Bit for bit what the parameters held.
+            assert_eq!(calls.len(), 3 * sound.len());
+            for (c, v) in calls.chunks(3).zip(sound) {
+                assert_eq!((c[1].1, c[1].2), (id(v.param), v.normalized));
+            }
+        }
+        assert!(history.pop().is_none() && history.is_empty());
+        // Setting a parameter to the normalized value it holds doesn't move it.
+        for v in sounds.iter().flatten() {
+            let plain = unsafe { v.param.preview_plain(v.normalized) };
+            let again = unsafe { v.param.preview_plain(v.param.preview_normalized(plain)) };
+            assert!((plain - again).abs() <= 2e-6 * plain.abs().max(1.));
+        }
+        for i in 0..500 {
+            history.push(Vec::new(), i);
+        }
+        assert_eq!(history.pop().unwrap().1, 499);
+        assert_eq!((0..).take_while(|_| history.pop().is_some()).count(), 99);
     }
     #[test]
     fn applying_a_sound_is_one_gesture_per_parameter() {

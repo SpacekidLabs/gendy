@@ -2,15 +2,15 @@
 use crate::{
     editor::{button, CORAL},
     presets::{to_json, Bank, Chosen},
-    sound::{self, Value},
+    sound::{self, History, Value},
     GendyParams, Shared,
 };
-use gendy_dsp::FACTORY_NAMES;
+use gendy_dsp::{random_sound, FACTORY_NAMES};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::*;
 use std::{
     sync::atomic::Ordering,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 enum Dialog {
@@ -25,6 +25,8 @@ pub struct Browser {
     /// The values of the preset chosen last, to tell whether the sound was changed.
     reference: Option<(Chosen, Option<Vec<Value>>)>,
     dialog: Option<Dialog>,
+    /// Sounds before Randomise, with the preset chosen then.
+    history: History<Chosen>,
     message: String,
 }
 impl Default for Browser {
@@ -35,6 +37,7 @@ impl Default for Browser {
             listed: None,
             reference: None,
             dialog: None,
+            history: History::default(),
             message: String::new(),
         }
     }
@@ -81,6 +84,38 @@ impl Browser {
             Some((_, Some(values))) if sound::matches(values) => chosen.name(),
             Some((_, None)) => format!("{} (no file)", chosen.name()),
             _ => format!("{} (changed)", chosen.name()),
+        }
+    }
+    /// Randomise, and the way back.
+    pub fn chance(
+        &mut self,
+        ui: &mut Ui,
+        p: &GendyParams,
+        setter: &ParamSetter,
+        shared: &Shared,
+        [random, back]: [Rect; 2],
+    ) {
+        if button(ui, random, "RANDOM", false)
+            .on_hover_text("Find a new sound. Output and the playing settings stay.")
+            .clicked()
+        {
+            self.history.push(sound::current(p), Self::chosen(p));
+            let seed = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(1, |now| now.as_nanos() as u64);
+            sound::apply(setter, &p.sound(&random_sound(seed)));
+            shared.restart.store(true, Ordering::Relaxed);
+        }
+        let response = ui.add_enabled_ui(!self.history.is_empty(), |ui| {
+            button(ui, back, "BACK", false)
+                .on_hover_text("Back to the sound before RANDOM. Press again to go further back.")
+        });
+        if response.inner.clicked() {
+            if let Some((values, chosen)) = self.history.pop() {
+                sound::apply(setter, &values);
+                shared.restart.store(true, Ordering::Relaxed);
+                self.remember(p, chosen);
+            }
         }
     }
     /// The menu between the two arrows.

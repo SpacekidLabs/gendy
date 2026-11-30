@@ -68,7 +68,9 @@ In **ADVANCED → PLAYING**, choose how far the mod wheel moves the mutation, ho
 
 The menu at the top lists the factory sounds, then your own. It shows the preset you chose, and whether you changed it since; choosing it again brings it back. **Save as…**, **Rename…** and **Delete…** are in the menu. Your presets are small files in `~/Library/Application Support/GENDY/Presets`, one per sound, which updates don't touch. Share them as files: **Open folder** shows them, and a file put there appears in the menu under its file name. A preset holds the settings, not the evolved wave.
 
-Loading a preset keeps your output level, transpose, drone, Mono, Glide, MTS-ESP, mod wheel, velocity and bend range settings.
+**RANDOM** finds a new sound, and **BACK** returns to the ones before it, up to 100 steps.
+
+Loading a preset or RANDOM keeps your output level, transpose, drone, Mono, Glide, MTS-ESP, mod wheel, velocity and bend range settings.
 
 ### Mono and Glide
 

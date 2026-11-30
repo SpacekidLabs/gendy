@@ -6,11 +6,13 @@ mod bandlimit;
 mod chaos;
 mod interact;
 mod presets;
+mod random;
 use bandlimit::{Corners, Decimator, OVERSAMPLING};
 use chaos::Chaos;
 pub use interact::{InteractSettings, Interaction, SecondOscillator};
 use interact::{Link, SecondVoice};
 pub use presets::{factory_preset, FACTORY_NAMES};
+pub use random::random_sound;
 #[cfg(test)]
 mod advanced_tests;
 #[cfg(test)]

@@ -16,6 +16,7 @@ A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`G
 - Starting shapes (sine, triangle, saw, pulse, random, noise) and a Reset that can be automated.
 - Dual is now Interact: one amount and a mode (FM, PM or phase distortion).
 - User presets: save, rename, delete and share them as files. The menu remembers the chosen preset and shows whether it was changed.
+- Random finds a new sound, and Back returns to the earlier ones.
 
 ## 0.5.1
 
