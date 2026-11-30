@@ -2,7 +2,7 @@ name: pluginval
 
 on:
   push:
-    branches: ["main", "tickets-2026-11-30"]
+    branches: ["main"]
   pull_request:
 
 permissions:
@@ -25,6 +25,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.96.1
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask bundle gendy --release --locked
+      # Without the editor tests: the only run that opened the editor on a runner failed.
       - name: Run pluginval on the VST3
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" \

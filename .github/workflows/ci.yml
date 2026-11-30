@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["main", "tickets-2026-11-30"]
+    branches: ["main"]
   pull_request:
 
 permissions:
