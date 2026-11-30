@@ -1,4 +1,4 @@
-use crate::{advanced::set as change, GendyParams, Probability, Shared};
+use crate::{advanced::set as change, GendyParams, Limits, Probability, Shared};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui::*};
 use std::{
@@ -72,7 +72,11 @@ fn tinted_button(ui: &mut Ui, rect: Rect, label: &str, fill: Color32) -> Respons
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(if label.len() > 10 { 10. } else { 12. }),
+        FontId::proportional(if label.len() > 10 || rect.width() < 50. {
+            10.
+        } else {
+            12.
+        }),
         INK,
     );
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -295,7 +299,10 @@ fn matching_preset(p: &GendyParams) -> Option<usize> {
         return None;
     }
     (0..PRESETS.len()).find(|&i| {
-        if p.freeze.value() || p.dual.enabled.value() != (i >= 5) {
+        if p.freeze.value()
+            || p.barriers.value() != Limits::Reflect
+            || p.dual.enabled.value() != (i >= 5)
+        {
             return false;
         }
         if i >= 5 && !p.dual.matches(&gendy_dsp::experimental_preset(i - 5).dual) {
@@ -332,6 +339,7 @@ fn preset(index: usize, p: &GendyParams, setter: &ParamSetter) {
     change(setter, &p.attack, attack);
     change(setter, &p.release, release);
     change(setter, &p.distribution, dist);
+    change(setter, &p.barriers, Limits::Reflect);
     change(setter, &p.freeze, false);
     change(setter, &p.width, 0.7);
     p.synthesis.reset(setter);
@@ -433,6 +441,14 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
             if button(ui,rect(126.,88.,108.,34.),"ADVANCED",view.advanced).clicked() { view.advanced=true; view.dual=false; }
             if button(ui,rect(242.,88.,94.,34.),"DUAL",view.dual).clicked() { view.dual=true; view.advanced=false; }
             dotted_divider(ui,pt(355.,0.).x,pt(0.,88.).y,pt(0.,122.).y);
+            for (i,(label,limits,hint)) in [
+                ("REFLECT",Limits::Reflect,"A walk that steps beyond its limit bounces back."),
+                ("WRAP",Limits::Wrap,"A walk that steps beyond its limit comes in at the other end. Leaps and buzzes."),
+                ("FOLD",Limits::Fold,"A walk that steps beyond its limit folds back softly. It clings to the limits: brighter, squarer."),
+            ].into_iter().enumerate() {
+                if tinted_button(ui,rect(369.+i as f32*52.,88.,48.,34.),label,if p.barriers.value()==limits { MINT } else { PANEL })
+                    .on_hover_text(hint).clicked() { change(setter,&p.barriers,limits); }
+            }
             if button(ui,rect(529.,88.,91.,34.),"POLY / 8",!p.mono.value()).clicked() { change(setter,&p.mono,false); }
             if button(ui,rect(628.,88.,88.,34.),"MONO",p.mono.value()).on_hover_text("Last-note priority with legato and glide. The drone remains independent.").clicked() { change(setter,&p.mono,true); }
             if button(ui,rect(724.,88.,101.,34.),"MTS-ESP",p.mts_esp.value()).on_hover_text("Follow the MTS-ESP tuning master. Turn off for standard 12-tone equal temperament.").clicked() { change(setter,&p.mts_esp,!p.mts_esp.value()); }

@@ -1,4 +1,4 @@
-use gendy_dsp::{Distribution, Engine, Settings, MAX_POINTS};
+use gendy_dsp::{Barrier, Distribution, Engine, Settings, MAX_POINTS};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::{
@@ -26,6 +26,24 @@ impl Probability {
             Self::Uniform => Distribution::Uniform,
             Self::Gaussian => Distribution::Gaussian,
             Self::Cauchy => Distribution::Cauchy,
+        }
+    }
+}
+#[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Limits {
+    #[id = "reflect"]
+    Reflect,
+    #[id = "wrap"]
+    Wrap,
+    #[id = "fold"]
+    Fold,
+}
+impl Limits {
+    fn dsp(self) -> Barrier {
+        match self {
+            Self::Reflect => Barrier::Reflect,
+            Self::Wrap => Barrier::Wrap,
+            Self::Fold => Barrier::Fold,
         }
     }
 }
@@ -69,6 +87,8 @@ pub struct GendyParams {
     pub drone_note: IntParam,
     #[id = "distribution"]
     pub distribution: EnumParam<Probability>,
+    #[id = "barriers"]
+    pub barriers: EnumParam<Limits>,
     #[nested(group = "Stochastic")]
     pub synthesis: advanced::SynthesisParams,
     #[nested(group = "Dual oscillators")]
@@ -148,6 +168,7 @@ impl Default for GendyParams {
             drone: BoolParam::new("Drone", false),
             drone_note: IntParam::new("Drone note", 48, IntRange::Linear { min: 24, max: 84 }),
             distribution: EnumParam::new("Probability", Probability::Uniform),
+            barriers: EnumParam::new("Barriers", Limits::Reflect),
             synthesis: advanced::SynthesisParams::default(),
             dual: dual::DualParams::default(),
         }
@@ -170,11 +191,8 @@ impl GendyParams {
             gain: util::db_to_gain(self.gain.smoothed.next()),
             transpose: self.transpose.value() as f32,
             freeze: self.freeze.value(),
-            distribution: match self.distribution.value() {
-                Probability::Uniform => Distribution::Uniform,
-                Probability::Gaussian => Distribution::Gaussian,
-                Probability::Cauchy => Distribution::Cauchy,
-            },
+            distribution: self.distribution.value().dsp(),
+            barrier: self.barriers.value().dsp(),
         }
     }
 }

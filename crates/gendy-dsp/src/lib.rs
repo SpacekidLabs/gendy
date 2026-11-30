@@ -15,6 +15,8 @@ mod advanced_tests;
 #[cfg(test)]
 mod alias_tests;
 #[cfg(test)]
+mod barrier_tests;
+#[cfg(test)]
 mod click_tests;
 #[cfg(test)]
 mod dual_tests;
@@ -36,6 +38,39 @@ pub enum Distribution {
     Gaussian,
     Cauchy,
 }
+/// What happens to a walk that steps beyond its limits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Barrier {
+    /// Bounce back by the overshoot.
+    #[default]
+    Reflect,
+    /// Come back in at the other end.
+    Wrap,
+    /// A soft (sine) fold: small overshoots cling to the barrier, large ones swing back
+    /// through the whole range.
+    Fold,
+}
+impl Barrier {
+    /// Bring `value` back into `low..=high`, however far it went.
+    pub fn bound(self, value: f32, low: f32, high: f32) -> f32 {
+        if (low..=high).contains(&value) {
+            return value;
+        }
+        let bounded = match self {
+            Self::Reflect => reflect(value, low, high),
+            Self::Wrap => low + (value - low).rem_euclid(high - low),
+            Self::Fold => {
+                let half = (high - low) * 0.5;
+                low + half + half * (FRAC_PI_2 * (value - low - half) / half).sin()
+            }
+        };
+        if bounded.is_finite() {
+            bounded.clamp(low, high)
+        } else {
+            low
+        }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub dual: DualSettings,
@@ -53,6 +88,7 @@ pub struct Settings {
     pub transpose: f32,
     pub freeze: bool,
     pub distribution: Distribution,
+    pub barrier: Barrier,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -72,6 +108,7 @@ impl Default for Settings {
             transpose: 0.,
             freeze: false,
             distribution: Distribution::Uniform,
+            barrier: Barrier::Reflect,
         }
     }
 }
@@ -296,10 +333,10 @@ impl Oscillator {
                         let anchor = (i as f32 / self.count as f32 * TAU).sin() * 0.75 * limit;
                         next += (anchor - self.amplitudes[i]) * advanced.sine_pull * amount;
                     }
-                    self.amplitudes[i] = reflect(next, -limit, limit);
+                    self.amplitudes[i] = settings.barrier.bound(next, -limit, limit);
                 }
                 if !advanced.freeze_time {
-                    self.durations[i] = reflect(
+                    self.durations[i] = settings.barrier.bound(
                         self.durations[i]
                             + (self.time_steps[i] + advanced.time_bias)
                                 * settings.time
@@ -313,7 +350,7 @@ impl Oscillator {
             }
         } else {
             for i in 0..self.count {
-                self.amplitudes[i] = reflect(
+                self.amplitudes[i] = settings.barrier.bound(
                     self.amplitudes[i]
                         + self.step(settings.distribution, i, false, drive)
                             * settings.amplitude
@@ -321,7 +358,7 @@ impl Oscillator {
                     -1.,
                     1.,
                 );
-                self.durations[i] = reflect(
+                self.durations[i] = settings.barrier.bound(
                     self.durations[i]
                         + self.step(settings.distribution, i, true, drive)
                             * settings.time

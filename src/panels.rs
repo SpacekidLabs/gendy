@@ -600,7 +600,7 @@ fn stochastic(
                 5,
                 "Amplitude limit",
                 MINT,
-                "Reflect breakpoint amplitude at ± this value.",
+                "Barrier for breakpoint amplitude, at ± this value.",
             );
             dial(
                 ui,

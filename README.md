@@ -54,6 +54,7 @@ GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsoun
 - **Tone** is a two-pole low-pass filter.
 - **Attack / Release** shape each note. Release is the time to fade by 60 dB.
 - **Probability** chooses the random steps. **Uniform** spreads them evenly, **Gaussian** favours small ones, and **Cauchy** adds occasional larger moves.
+- **REFLECT / WRAP / FOLD** choose what happens when a walk steps beyond its limits: it bounces back, comes in at the other end, or folds softly and clings to the limit. Larger steps make the choice clearer.
 - **DRONE** holds a note without MIDI. Choose its pitch beside the button.
 - **Stereo width** spreads MIDI voices. The dry drone stays centered.
 - **Output** sets the final level before a soft saturation stage.
@@ -79,7 +80,7 @@ Loading a preset keeps your output level, transpose, drone, Mono, Glide and MTS-
 
 ### Stochastic synthesis
 
-In **ADVANCED**, bypassed at first: separate amplitude and time distributions, step sizes, reflecting boundaries, bias, inertia, coupling, sine attraction, mutation probability, freezes, pitch-independent evolution and seed. Dual has the full set for each oscillator.
+In **ADVANCED**, bypassed at first: separate amplitude and time distributions, step sizes, reflecting limits, bias, inertia, coupling, sine attraction, mutation probability, freezes, pitch-independent evolution and seed. Dual has the full set for each oscillator.
 
 ### Tuning in detail
 
