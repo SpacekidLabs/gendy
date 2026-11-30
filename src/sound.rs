@@ -1,10 +1,8 @@
 //! The parameters that make up a sound, and how to set them all through the host.
 //! Output, transpose, the drone and the playing settings (Mono, Glide, MTS-ESP, mod
 //! wheel, velocity, bend range) are not part of a sound.
-use crate::{
-    advanced::SynthesisParams, interact::Mode, GendyParams, Limits, Probability, StartShape,
-};
-use gendy_dsp::{Settings, SynthesisSettings};
+use crate::{interact::Mode, GendyParams, Limits, Probability, StartShape};
+use gendy_dsp::Settings;
 use nih_plug::prelude::*;
 use serde_json::{json, Value as Json};
 
@@ -58,42 +56,17 @@ fn choice<E: Enum + PartialEq + 'static>(p: &EnumParam<E>, plain: E) -> Value {
         ..of(p, plain)
     }
 }
-fn synthesis(p: &SynthesisParams, s: &SynthesisSettings) -> Vec<Value> {
-    vec![
-        of(&p.enabled, s.enabled),
-        of(&p.separate_distributions, s.separate_distributions),
-        choice(
-            &p.amplitude_distribution,
-            Probability::from_dsp(s.amplitude_distribution),
-        ),
-        choice(
-            &p.time_distribution,
-            Probability::from_dsp(s.time_distribution),
-        ),
-        of(&p.amplitude_step, s.amplitude_step),
-        of(&p.time_step, s.time_step),
-        of(&p.amplitude_limit, s.amplitude_limit),
-        of(&p.duration_min, s.duration_min),
-        of(&p.duration_max, s.duration_max),
-        of(&p.amplitude_bias, s.amplitude_bias),
-        of(&p.time_bias, s.time_bias),
-        of(&p.amplitude_inertia, s.amplitude_inertia),
-        of(&p.time_inertia, s.time_inertia),
-        of(&p.coupling, s.coupling),
-        of(&p.sine_pull, s.sine_pull),
-        of(&p.update_probability, s.update_probability),
-        of(&p.freeze_amplitude, s.freeze_amplitude),
-        of(&p.freeze_time, s.freeze_time),
-        of(&p.time_evolution, s.time_evolution),
-        of(&p.seed, s.seed as i32),
-        of(&p.retrigger, s.retrigger),
-    ]
+/// Set a parameter in one gesture the host can record.
+pub fn set<P: Param>(setter: &ParamSetter, p: &P, value: P::Plain) {
+    setter.begin_set_parameter(p);
+    setter.set_parameter(p, value);
+    setter.end_set_parameter(p);
 }
 impl GendyParams {
     /// Every parameter of the sound, with its value in `s`.
     pub fn sound(&self, s: &Settings) -> Vec<Value> {
         let second = &s.interact.second;
-        let mut values = vec![
+        vec![
             of(&self.amplitude, s.amplitude),
             of(&self.time, s.time),
             of(&self.rate, s.rate),
@@ -119,10 +92,14 @@ impl GendyParams {
                 &self.interact.distribution,
                 Probability::from_dsp(second.distribution),
             ),
-        ];
-        values.extend(synthesis(&self.synthesis, &s.synthesis));
-        values.extend(synthesis(&self.interact.synthesis, &second.synthesis));
-        values
+            of(&self.smoothness, s.walk.smoothness),
+            of(&self.range, s.walk.range),
+            of(&self.interact.smoothness, second.walk.smoothness),
+            of(&self.interact.range, second.walk.range),
+            of(&self.seed, s.seed as i32),
+            of(&self.retrigger, s.retrigger),
+            of(&self.even, s.even),
+        ]
     }
 }
 /// Set them all, each as one gesture the host can record.

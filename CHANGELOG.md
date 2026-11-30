@@ -15,6 +15,9 @@ A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`G
 - The mod wheel moves the mutation, harder notes can walk further, and the bend range is adjustable.
 - Starting shapes (sine, triangle, saw, pulse, random, noise) and a Reset that can be automated.
 - Dual is now Interact: one amount and a mode (FM, PM or phase distortion).
+- Two pages, Play and Detail, instead of Play, Advanced and Interact.
+- Two macros per oscillator, Smoothness and Range, replace step sizes, limits, bias, inertia and coupling. Also removed: separate amplitude and time distributions, sine attraction, update chance, holding one walk, and the switch that bypassed them all.
+- Seed, restarting on each note and even evolution across pitch are shared by both oscillators.
 - User presets: save, rename, delete and share them as files. The menu remembers the chosen preset and shows whether it was changed.
 - Random finds a new sound, and Back returns to the earlier ones.
 

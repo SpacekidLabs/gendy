@@ -5,7 +5,7 @@ What has been checked, and what hasn't. CI runs the automatic part on every push
 ## Automatic
 
 - **Formatting, clippy (`-D warnings`) and the test suite.**
-- **Optional layers.** Neutral Stochastic settings leave the sound unchanged, and at an Interact amount of 0 the second oscillator doesn't run. Moving the amount or the mode doesn't click.
+- **Optional layers.** Neutral macros (Smoothness 0%, Range 100%) leave the sound unchanged, and at an Interact amount of 0 the second oscillator doesn't run. Moving the amount or the mode doesn't click.
 - **Stability.** Finite, bounded output under combined extreme settings and routing automation at 22.05, 44.1, 48 and 96 kHz with eight voices.
 - **Clicks.** Restrike, legato, voice steal, mode switch and retrigger: the largest sample step at the event stays near the waveform's own, at 60 phases.
 - **Aliasing.** An extreme frozen shape with straight segments: at C6 and C7, what isn't on a harmonic stays 70 dB below the harmonics (below 20 kHz, 48 kHz).

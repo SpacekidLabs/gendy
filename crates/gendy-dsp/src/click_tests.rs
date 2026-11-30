@@ -73,8 +73,7 @@ fn restrike_legato_steal_and_mode_switch_do_not_click() {
 #[test]
 fn retrigger_does_not_click_either() {
     let mut s = loud_sine();
-    s.synthesis.enabled = true;
-    s.synthesis.retrigger = true;
+    s.retrigger = true;
     let low = |e: &mut Engine| e.note_on(0, 36, 1.);
     assert_smooth("restrike", &s, true, low, 1000, low);
     let steal = |e: &mut Engine| e.note_on(0, 60, 0.1);

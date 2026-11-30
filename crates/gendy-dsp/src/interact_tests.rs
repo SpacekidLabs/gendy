@@ -209,9 +209,7 @@ fn extremes_automation_and_presets_remain_finite() {
             s.interact.second.amplitude = 1.;
             s.interact.second.time = 1.;
             s.interact.second.rate = 1.;
-            s.interact.second.synthesis.enabled = true;
-            s.interact.second.synthesis.amplitude_step = 2.;
-            s.interact.second.synthesis.time_step = 2.;
+            s.interact.second.walk.smoothness = 1.;
             for j in 0..3000 {
                 if j % 500 == 0 {
                     s.interact.mode = MODES[j / 500 % 3];

@@ -1,6 +1,6 @@
 //! Host parameters of Interact and of the second oscillator.
-use crate::{advanced::SynthesisParams, percent, Probability};
-use gendy_dsp::{InteractSettings, Interaction, SecondOscillator};
+use crate::{percent, Probability};
+use gendy_dsp::{InteractSettings, Interaction, SecondOscillator, Walk};
 use nih_plug::prelude::*;
 
 #[derive(Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +51,10 @@ pub struct InteractParams {
     pub curve: FloatParam,
     #[id = "o2-drive"]
     pub distribution: EnumParam<Probability>,
-    #[nested(id_prefix = "o2", group = "Oscillator 2 stochastic")]
-    pub synthesis: SynthesisParams,
+    #[id = "o2-smooth"]
+    pub smoothness: FloatParam,
+    #[id = "o2-range"]
+    pub range: FloatParam,
 }
 impl Default for InteractParams {
     fn default() -> Self {
@@ -66,7 +68,8 @@ impl Default for InteractParams {
             points: IntParam::new("Points 2", 12, IntRange::Linear { min: 3, max: 24 }),
             curve: percent("Roundness 2", 0.55),
             distribution: EnumParam::new("Drive 2", Probability::Uniform),
-            synthesis: SynthesisParams::default(),
+            smoothness: percent("Smoothness 2", 0.),
+            range: percent("Range 2", 1.),
         }
     }
 }
@@ -83,7 +86,10 @@ impl InteractParams {
                 points: self.points.value() as usize,
                 curve: self.curve.smoothed.next(),
                 distribution: self.distribution.value().dsp(),
-                synthesis: self.synthesis.settings(),
+                walk: Walk {
+                    smoothness: self.smoothness.smoothed.next(),
+                    range: self.range.smoothed.next(),
+                },
             },
         }
     }

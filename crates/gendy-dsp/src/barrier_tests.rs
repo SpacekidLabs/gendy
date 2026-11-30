@@ -56,9 +56,9 @@ fn each_choice_is_different_with_large_steps() {
 }
 
 #[test]
-fn durations_stay_positive_with_the_widest_limits() {
+fn durations_stay_positive_at_full_range() {
     for barrier in ALL {
-        let mut s = Settings {
+        let s = Settings {
             amplitude: 1.,
             time: 1.,
             rate: 1.,
@@ -67,10 +67,6 @@ fn durations_stay_positive_with_the_widest_limits() {
             barrier,
             ..Settings::default()
         };
-        s.synthesis.enabled = true;
-        s.synthesis.duration_min = 0.05;
-        s.synthesis.duration_max = 4.;
-        s.synthesis.time_step = 2.;
         let mut o = Oscillator::new(42);
         for _ in 0..200_000 {
             o.sample(2000., 48000., &s);

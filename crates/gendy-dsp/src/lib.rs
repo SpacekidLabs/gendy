@@ -14,8 +14,6 @@ use interact::{Link, SecondVoice};
 pub use presets::{factory_preset, FACTORY_NAMES};
 pub use random::random_sound;
 #[cfg(test)]
-mod advanced_tests;
-#[cfg(test)]
 mod alias_tests;
 #[cfg(test)]
 mod barrier_tests;
@@ -30,9 +28,12 @@ mod interact_tests;
 mod shape;
 #[cfg(test)]
 mod shape_tests;
-mod synthesis;
+mod walk;
+#[cfg(test)]
+mod walk_tests;
 pub use shape::Shape;
-pub use synthesis::SynthesisSettings;
+use walk::Track;
+pub use walk::{preview, Walk};
 pub const MAX_POINTS: usize = 24;
 pub const VOICES: usize = 8;
 pub fn equal_tempered(note: u8) -> f32 {
@@ -93,7 +94,7 @@ impl Barrier {
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub interact: InteractSettings,
-    pub synthesis: SynthesisSettings,
+    pub walk: Walk,
     pub amplitude: f32,
     pub time: f32,
     pub rate: f32,
@@ -116,12 +117,18 @@ pub struct Settings {
     pub velocity_mutation: f32,
     /// Pitch bend range in semitones.
     pub bend_range: f32,
+    /// What the walks of all voices start from.
+    pub seed: u32,
+    /// Every note starts over from the shape, and repeats the same walk.
+    pub retrigger: bool,
+    /// The walk moves as fast on low notes as on high ones.
+    pub even: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             interact: InteractSettings::default(),
-            synthesis: SynthesisSettings::default(),
+            walk: Walk::default(),
             amplitude: 0.24,
             time: 0.18,
             rate: 0.35,
@@ -140,6 +147,9 @@ impl Default for Settings {
             wheel_mutation: 1.,
             velocity_mutation: 0.,
             bend_range: 2.,
+            seed: 1,
+            retrigger: false,
+            even: false,
         }
     }
 }
@@ -182,11 +192,10 @@ pub struct Oscillator {
     durations: [f32; MAX_POINTS],
     phase: f32,
     rng: Rng,
-    evolution_rng: Rng,
     base_seed: u64,
     seed_setting: u32,
-    amplitude_steps: [f32; MAX_POINTS],
-    time_steps: [f32; MAX_POINTS],
+    heights: Track,
+    lengths: Track,
     /// Amplitude and time.
     chaos: [Chaos; 2],
     count: usize,
@@ -224,11 +233,10 @@ impl Oscillator {
             durations: [1.; MAX_POINTS],
             phase: 0.,
             rng: Rng(seed.max(1)),
-            evolution_rng: Rng((seed ^ 0xA71391F281CA39).max(1)),
             base_seed: seed.max(1),
             seed_setting: 1,
-            amplitude_steps: [0.; MAX_POINTS],
-            time_steps: [0.; MAX_POINTS],
+            heights: Track::new(),
+            lengths: Track::new(),
             chaos: [Chaos::new(), Chaos::new()],
             count: 12,
             mean: 0.,
@@ -247,11 +255,17 @@ impl Oscillator {
     fn initialize(&mut self, count: usize, shape: Shape, seed: u64) {
         self.count = count.clamp(3, MAX_POINTS);
         self.pending = None;
-        shape.points(self.count, seed, &mut self.amplitudes, &mut self.durations);
-        self.normalize();
+        self.place(shape, seed);
         self.old = self.amplitudes;
         self.old_edges = self.edges;
         self.old_mean = self.mean;
+    }
+    /// Put every point where the shape has it; the walk goes on from there.
+    fn place(&mut self, shape: Shape, seed: u64) {
+        shape.points(self.count, seed, &mut self.amplitudes, &mut self.durations);
+        self.heights.start(&self.amplitudes);
+        self.lengths.start(&self.durations);
+        self.normalize();
     }
     fn normalize(&mut self) {
         let total: f32 = self.durations[..self.count].iter().sum();
@@ -284,6 +298,8 @@ impl Oscillator {
             );
         }
         self.amplitudes = amplitudes;
+        self.heights.resize(self.count, count);
+        self.lengths.resize(self.count, count);
         self.count = count;
         self.durations.fill(1.);
         self.normalize();
@@ -294,9 +310,6 @@ impl Oscillator {
         let seed = (seed as u64).wrapping_mul(0x9e3779b97f4a7c15)
             ^ (note as u64 + 1).wrapping_mul(0xA71391F281CA39);
         self.rng = Rng(seed.max(1));
-        self.evolution_rng = Rng((seed ^ 0xA71391F281CA39).max(1));
-        self.amplitude_steps.fill(0.);
-        self.time_steps.fill(0.);
         self.chaos.iter_mut().for_each(Chaos::restart);
         self.phase = 0.;
         self.initialize(count, shape, seed);
@@ -318,100 +331,49 @@ impl Oscillator {
         self.old_mean = self.mean;
         if let Some((shape, seed)) = self.pending.take() {
             // The morph of this cycle leads there, also while frozen.
-            shape.points(self.count, seed, &mut self.amplitudes, &mut self.durations);
-            self.amplitude_steps.fill(0.);
-            self.time_steps.fill(0.);
-            self.normalize();
+            self.place(shape, seed);
             return;
         }
         if settings.freeze {
             return;
         }
+        if self.seed_setting != settings.seed {
+            self.seed_setting = settings.seed;
+            let seed = self.base_seed ^ (settings.seed as u64).wrapping_mul(0x9e3779b97f4a7c15);
+            self.rng = Rng(seed.max(1));
+            self.heights.forget();
+            self.lengths.forget();
+            self.chaos.iter_mut().for_each(Chaos::restart);
+        }
         let mut amount = settings.rate * settings.rate * 0.65;
         // Random-walk variance is proportional to update count * step squared.
         // Compensate per-cycle steps to keep variance per second pitch-independent.
-        if settings.synthesis.enabled && settings.synthesis.time_evolution {
+        if settings.even {
             amount *= (261.6256 / frequency.max(1.)).sqrt();
         }
-        if settings.synthesis.enabled {
-            let advanced = &settings.synthesis;
-            if self.seed_setting != advanced.seed {
-                self.seed_setting = advanced.seed;
-                let seed = self.base_seed ^ (advanced.seed as u64).wrapping_mul(0x9e3779b97f4a7c15);
-                self.rng = Rng(seed.max(1));
-                self.evolution_rng = Rng((seed ^ 0xA71391F281CA39).max(1));
-                self.amplitude_steps.fill(0.);
-                self.time_steps.fill(0.);
-                self.chaos.iter_mut().for_each(Chaos::restart);
-            }
-            if advanced.update_probability < 1.
-                && self.evolution_rng.next() >= advanced.update_probability
-            {
-                return;
-            }
-            let (ad, td) = if advanced.separate_distributions {
-                (advanced.amplitude_distribution, advanced.time_distribution)
-            } else {
-                (settings.distribution, settings.distribution)
-            };
-            let linked = ad == td && td == Distribution::Henon;
-            let limit = advanced.amplitude_limit.clamp(0.1, 1.);
-            let low = advanced.duration_min.clamp(0.05, 1.);
-            let high = advanced.duration_max.clamp(1.01, 4.);
-            for i in 0..self.count {
-                let a = self.step(ad, i, false, false);
-                let t = self.step(td, i, true, linked);
-                let t = t * (1. - advanced.coupling.abs()) + a * advanced.coupling;
-                let ai = advanced.amplitude_inertia.clamp(0., 0.98);
-                let ti = advanced.time_inertia.clamp(0., 0.98);
-                self.amplitude_steps[i] = a * (1. - ai) + self.amplitude_steps[i] * ai;
-                self.time_steps[i] = t * (1. - ti) + self.time_steps[i] * ti;
-                if !advanced.freeze_amplitude {
-                    let mut next = self.amplitudes[i]
-                        + (self.amplitude_steps[i] + advanced.amplitude_bias)
-                            * settings.amplitude
-                            * amount
-                            * advanced.amplitude_step;
-                    if advanced.sine_pull > 0. {
-                        let anchor = (i as f32 / self.count as f32 * TAU).sin() * 0.75 * limit;
-                        next += (anchor - self.amplitudes[i]) * advanced.sine_pull * amount;
-                    }
-                    self.amplitudes[i] = settings.barrier.bound(next, -limit, limit);
-                }
-                if !advanced.freeze_time {
-                    self.durations[i] = settings.barrier.bound(
-                        self.durations[i]
-                            + (self.time_steps[i] + advanced.time_bias)
-                                * settings.time
-                                * amount
-                                * 2.
-                                * advanced.time_step,
-                        low,
-                        high,
-                    );
-                }
-            }
-        } else {
-            let linked = settings.distribution == Distribution::Henon;
-            for i in 0..self.count {
-                self.amplitudes[i] = settings.barrier.bound(
-                    self.amplitudes[i]
-                        + self.step(settings.distribution, i, false, false)
-                            * settings.amplitude
-                            * amount,
-                    -1.,
-                    1.,
-                );
-                self.durations[i] = settings.barrier.bound(
-                    self.durations[i]
-                        + self.step(settings.distribution, i, true, linked)
-                            * settings.time
-                            * amount
-                            * 2.,
-                    0.25,
-                    2.,
-                );
-            }
+        let distribution = settings.distribution;
+        let linked = distribution == Distribution::Henon;
+        for i in 0..self.count {
+            let step = self.step(distribution, i, false, false);
+            self.amplitudes[i] = self.heights.advance(
+                i,
+                self.amplitudes[i],
+                step,
+                settings.amplitude * amount,
+                settings.walk,
+                walk::HEIGHTS,
+                settings.barrier,
+            );
+            let step = self.step(distribution, i, true, linked);
+            self.durations[i] = self.lengths.advance(
+                i,
+                self.durations[i],
+                step,
+                settings.time * amount * 2.,
+                settings.walk,
+                walk::DURATIONS,
+                settings.barrier,
+            );
         }
         self.normalize();
     }
@@ -778,25 +740,26 @@ impl Voice {
             }
         }
         self.advance_level(sr, s.attack);
-        if self.new_onset && s.synthesis.enabled && s.synthesis.retrigger {
+        if self.new_onset && s.retrigger {
             self.oscillator
-                .restart(s.synthesis.seed, self.note, s.points, s.shape, self.restart);
-            self.oscillator.seed_setting = s.synthesis.seed;
+                .restart(s.seed, self.note, s.points, s.shape, self.restart);
+            self.oscillator.seed_setting = s.seed;
         }
         if link.is_some() {
             if self.new_onset && !self.restart {
                 self.second.clear();
             }
             let second = &s.interact.second;
-            if self.new_onset && second.synthesis.enabled && second.synthesis.retrigger {
+            if self.new_onset && s.retrigger {
                 self.second.oscillator.restart(
-                    second.synthesis.seed,
+                    // Not the walk of the first oscillator again.
+                    s.seed ^ 0x5bd1_e995,
                     self.note,
                     second.points,
                     s.shape,
                     self.restart,
                 );
-                self.second.oscillator.seed_setting = second.synthesis.seed;
+                self.second.oscillator.seed_setting = s.seed;
             }
         }
         self.restart = false;

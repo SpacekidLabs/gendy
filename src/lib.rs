@@ -1,16 +1,16 @@
-use gendy_dsp::{Barrier, Distribution, Engine, Settings, Shape, MAX_POINTS};
+use gendy_dsp::{Barrier, Distribution, Engine, Settings, Shape, Walk, MAX_POINTS};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     Arc, Mutex,
 };
-mod advanced;
 mod browser;
+mod detail;
 mod drone;
 mod editor;
 mod interact;
-mod panels;
+mod play;
 mod presets;
 mod sound;
 mod tuning;
@@ -190,8 +190,16 @@ pub struct GendyParams {
     pub reset_shape: BoolParam,
     #[id = "barriers"]
     pub barriers: EnumParam<Limits>,
-    #[nested(group = "Stochastic")]
-    pub synthesis: advanced::SynthesisParams,
+    #[id = "smooth"]
+    pub smoothness: FloatParam,
+    #[id = "range"]
+    pub range: FloatParam,
+    #[id = "seed"]
+    pub seed: IntParam,
+    #[id = "retrig"]
+    pub retrigger: BoolParam,
+    #[id = "even"]
+    pub even: BoolParam,
     #[nested(group = "Interact")]
     pub interact: interact::InteractParams,
 }
@@ -277,7 +285,11 @@ impl Default for GendyParams {
             shape: EnumParam::new("Shape", StartShape::Sine),
             reset_shape: BoolParam::new("Reset shape", false),
             barriers: EnumParam::new("Barriers", Limits::Reflect),
-            synthesis: advanced::SynthesisParams::default(),
+            smoothness: percent("Smoothness", 0.),
+            range: percent("Range", 1.),
+            seed: IntParam::new("Seed", 1, IntRange::Linear { min: 1, max: 65535 }),
+            retrigger: BoolParam::new("Restart shape on each note", false),
+            even: BoolParam::new("Even evolution across pitch", false),
             interact: interact::InteractParams::default(),
         }
     }
@@ -286,7 +298,13 @@ impl GendyParams {
     fn settings(&self) -> Settings {
         Settings {
             interact: self.interact.settings(),
-            synthesis: self.synthesis.settings(),
+            walk: Walk {
+                smoothness: self.smoothness.smoothed.next(),
+                range: self.range.smoothed.next(),
+            },
+            seed: self.seed.value() as u32,
+            retrigger: self.retrigger.value(),
+            even: self.even.value(),
             amplitude: self.amplitude.smoothed.next(),
             time: self.time.smoothed.next(),
             rate: self.rate.smoothed.next(),

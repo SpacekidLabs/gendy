@@ -1,6 +1,6 @@
 //! A second, independently evolving oscillator that modulates the first one.
 //! One amount sets everything; all of it starts at nothing, so 0 is the single oscillator.
-use super::{Displacement, Distribution, Oscillator, Settings, SynthesisSettings, OVERSAMPLING};
+use super::{Displacement, Distribution, Oscillator, Settings, Walk, OVERSAMPLING};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Interaction {
@@ -19,7 +19,7 @@ pub struct SecondOscillator {
     pub curve: f32,
     pub freeze: bool,
     pub distribution: Distribution,
-    pub synthesis: SynthesisSettings,
+    pub walk: Walk,
 }
 impl Default for SecondOscillator {
     fn default() -> Self {
@@ -31,7 +31,7 @@ impl Default for SecondOscillator {
             curve: 0.55,
             freeze: false,
             distribution: Distribution::Uniform,
-            synthesis: SynthesisSettings::default(),
+            walk: Walk::default(),
         }
     }
 }
@@ -44,7 +44,7 @@ impl SecondOscillator {
         s.curve = self.curve;
         s.freeze |= self.freeze;
         s.distribution = self.distribution;
-        s.synthesis = self.synthesis;
+        s.walk = self.walk;
     }
 }
 

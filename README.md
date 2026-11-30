@@ -2,7 +2,7 @@
 
 **A living waveform instrument (VST3 / CLAP, macOS), after Iannis Xenakis's dynamic stochastic synthesis.** You see one cycle of a waveform, and every cycle its points take a small random step. Keep the steps tiny for a tone that breathes, or let them run until it breaks into noise.
 
-![GENDY's Play page: waveform, mutation field and character knobs](docs/screenshots/gendy-play.png)
+![GENDY's Play page: waveform, mutation field and sound knobs](docs/screenshots/gendy-play.png)
 
 Listen: demo renders are attached to the [release](https://github.com/SpacekidLabs/gendy/releases).
 
@@ -35,13 +35,13 @@ It installs these two plugins and nothing else:
 2. Pick a factory preset with the ◀ ▶ buttons at the top. Try **Glass garden**, **Slow weather** and **Copper wire**; numbers 06–11 use two oscillators.
 3. Drag in the **Mutation field**. Right makes the timing of the points drift more, up makes their height drift more. Start near the lower left and move slowly toward the upper right.
 4. Turn **Evolution** to set how far the waveform walks each cycle. **FREEZE** holds the shape you have now.
-5. Press **INTERACT** and turn up its amount for the second oscillator.
+5. Turn up **Interact** for the second oscillator.
 
 Drag knobs vertically or horizontally, or scroll over them. Shift gives fine control and double-click resets. Every sound control is automatable and saved with your session.
 
 ## Microtuning (MTS-ESP)
 
-GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsound.com/mtsespmini.php), as soon as one is running in your DAW. The top-right indicator shows **LINKED** when connected, **WAITING** when there is no master, and **12-TET** when MTS-ESP is off. Without a master it plays A4 = 440 Hz equal temperament.
+GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsound.com/mtsespmini.php), as soon as one is running in your DAW. The indicator beside **MTS-ESP** shows **LINKED** when connected, **WAITING** when there is no master, and **12-TET** when MTS-ESP is off. Without a master it plays A4 = 440 Hz equal temperament.
 
 [More about tuning](#tuning-in-detail)
 
@@ -62,7 +62,13 @@ GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsoun
 
 Eight MIDI voices plus the independent drone. GENDY responds to the mod wheel (CC1), sustain (CC64), pitch bend (per channel), all notes off (CC123) and all sound off (CC120). Transpose (±24 semitones) is in the host's parameter list.
 
-In **ADVANCED → PLAYING**, choose how far the mod wheel moves the mutation, how much further hard notes walk than soft ones, and the bend range (0 to 24 semitones).
+### Detail
+
+- **Smoothness** lets a point keep moving the way it went. At 0% every step is new.
+- **Range** sets how far a point may go from where its starting shape put it. At 100% it may go anywhere between the full limits; lower values keep the sound near the shape.
+- **Oscillator two** has the same two macros, and its own drift, evolution, points, roundness, drive and freeze.
+- **Playing** chooses how far the mod wheel moves the mutation, how much further hard notes walk than soft ones, and the bend range (0 to 24 semitones).
+- **Repeatability**, for both oscillators: the **Seed** of the walks, a switch that starts every note over from the shape with the same walk, and one that makes low notes change as fast as high ones.
 
 ### Presets
 
@@ -82,11 +88,7 @@ Loading a preset or RANDOM keeps your output level, transpose, drone, Mono, Glid
 
 A second GENDY oscillator modulates the first one, by **FM**, **PM** or **phase distortion**. One amount sets how deep and fast the modulation is, how much of the second oscillator you hear, and its pitch: a slightly detuned unison at first, further away past the middle (except in PM). At 0% the second oscillator doesn't run. Both follow the same note, glide and bend.
 
-The second oscillator's own walk (drift, evolution, points, roundness, drive, freeze) is on the same page, and its stochastic controls are in **ADVANCED**.
-
-### Stochastic synthesis
-
-In **ADVANCED**, bypassed at first: separate amplitude and time distributions, step sizes, reflecting limits, bias, inertia, coupling, sine attraction, mutation probability, freezes, pitch-independent evolution and seed. Each oscillator has the full set.
+The second oscillator's own walk is on the **DETAIL** page.
 
 ### Tuning in detail
 
