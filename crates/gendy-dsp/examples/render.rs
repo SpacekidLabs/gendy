@@ -8,7 +8,7 @@ use std::{
 fn main() -> std::io::Result<()> {
     let path = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "artifacts/gendy-demo.wav".into());
+        .unwrap_or_else(|| "target/gendy-demo.wav".into());
     let sr = 48000u32;
     let frames = sr * 24;
     let bytes = frames * 4;
