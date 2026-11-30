@@ -389,6 +389,8 @@ impl Oscillator {
         self.count
     }
 }
+/// Cutoff of the DC blocker in Hz, at every sample rate.
+const DC_CUTOFF: f32 = 5.;
 /// Seconds over which a stolen voice fades and a sounding voice changes level or place.
 const DECLICK: f32 = 0.005;
 #[derive(Clone)]
@@ -633,6 +635,7 @@ pub struct Engine {
     lowpass2: [f32; 2],
     dc_x: [f32; 2],
     dc_y: [f32; 2],
+    dc_coeff: f32,
     tone_coeff: f32,
     last_tone: f32,
     drone_on: bool,
@@ -655,6 +658,7 @@ impl Engine {
             lowpass2: [0.; 2],
             dc_x: [0.; 2],
             dc_y: [0.; 2],
+            dc_coeff: (-TAU * DC_CUTOFF / sample_rate).exp(),
             tone_coeff: 0.,
             last_tone: -1.,
             drone_on: false,
@@ -994,7 +998,7 @@ impl Engine {
         out[0] += drone * 0.707;
         out[1] += drone * 0.707;
         for (c, out) in out.iter_mut().enumerate() {
-            let dc = *out - self.dc_x[c] + 0.995 * self.dc_y[c];
+            let dc = *out - self.dc_x[c] + self.dc_coeff * self.dc_y[c];
             self.dc_x[c] = *out;
             self.dc_y[c] = dc;
             self.lowpass[c] += self.tone_coeff * (dc - self.lowpass[c]);
@@ -1146,6 +1150,52 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn bass_level_does_not_depend_on_the_sample_rate() {
+        let level = |sr: f32| {
+            let s = Settings {
+                freeze: true,
+                ..Settings::default()
+            };
+            let mut e = Engine::new(sr);
+            e.note_on_tuned(0, 60, 0.5, Some(40.));
+            for _ in 0..sr as usize {
+                e.sample(&s);
+            }
+            let n = sr as usize;
+            let energy: f64 = (0..n).map(|_| (e.sample(&s)[0] as f64).powi(2)).sum();
+            10. * (energy / n as f64).log10()
+        };
+        let levels = [44100., 48000., 96000., 192000.].map(level);
+        let low = levels.iter().copied().fold(f64::MAX, f64::min);
+        let high = levels.iter().copied().fold(f64::MIN, f64::max);
+        assert!(high - low < 0.5, "{levels:?}");
+    }
+    #[test]
+    fn dc_is_still_removed() {
+        for sr in [44100., 192000.] {
+            let mut s = Settings {
+                freeze: true,
+                attack: 0.002,
+                ..Settings::default()
+            };
+            s.tone = 18000.;
+            let mut e = Engine::new(sr);
+            e.note_on(0, 60, 1.);
+            // A frozen shape that sits far above zero.
+            for a in &mut e.voices[0].oscillator.amplitudes {
+                *a = a.abs() * 0.5 + 0.5;
+            }
+            e.voices[0].oscillator.normalize();
+            e.voices[0].oscillator.old = e.voices[0].oscillator.amplitudes;
+            for _ in 0..sr as usize {
+                e.sample(&s);
+            }
+            let n = sr as usize;
+            let mean: f64 = (0..n).map(|_| e.sample(&s)[0] as f64).sum::<f64>() / n as f64;
+            assert!(mean.abs() < 0.001, "{sr}: {mean}");
         }
     }
     #[test]

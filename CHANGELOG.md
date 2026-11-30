@@ -7,6 +7,7 @@ A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`G
 - One installer for Apple Silicon and Intel Macs (VST3 and CLAP).
 - Removed: the Acoustic layer, the pitch envelope and the Space echo.
 - Restrikes, legato velocity changes, voice stealing and switching between Mono and Poly no longer click. Notes held by the pedal are no longer stolen before notes held by a key.
+- Bass no longer depends on the sample rate (the DC blocker now sits at 5 Hz everywhere).
 
 ## 0.5.1
 
