@@ -19,13 +19,30 @@ pub enum Probability {
     Gaussian,
     #[id = "cauchy"]
     Cauchy,
+    #[id = "logistic"]
+    #[name = "Logistic map"]
+    Logistic,
+    #[id = "henon"]
+    #[name = "Hénon map"]
+    Henon,
 }
 impl Probability {
+    fn from_dsp(distribution: Distribution) -> Self {
+        match distribution {
+            Distribution::Uniform => Self::Uniform,
+            Distribution::Gaussian => Self::Gaussian,
+            Distribution::Cauchy => Self::Cauchy,
+            Distribution::Logistic => Self::Logistic,
+            Distribution::Henon => Self::Henon,
+        }
+    }
     fn dsp(self) -> Distribution {
         match self {
             Self::Uniform => Distribution::Uniform,
             Self::Gaussian => Distribution::Gaussian,
             Self::Cauchy => Distribution::Cauchy,
+            Self::Logistic => Distribution::Logistic,
+            Self::Henon => Distribution::Henon,
         }
     }
 }

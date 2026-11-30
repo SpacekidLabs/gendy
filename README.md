@@ -53,7 +53,7 @@ GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsoun
 - **Roundness** moves from straight segments to smooth curves.
 - **Tone** is a two-pole low-pass filter.
 - **Attack / Release** shape each note. Release is the time to fade by 60 dB.
-- **Probability** chooses the random steps. **Uniform** spreads them evenly, **Gaussian** favours small ones, and **Cauchy** adds occasional larger moves.
+- **Drive** chooses where the steps come from. Random: **Uniform** spreads them evenly, **Gaussian** favours small ones, and **Cauchy** adds occasional larger moves. Chaotic: the **Logistic map** swings back and forth, so larger steps add the octave below; in the **Hénon map**, the time of each point follows its height.
 - **REFLECT / WRAP / FOLD** choose what happens when a walk steps beyond its limits: it bounces back, comes in at the other end, or folds softly and clings to the limit. Larger steps make the choice clearer.
 - **DRONE** holds a note without MIDI. Choose its pitch beside the button.
 - **Stereo width** spreads MIDI voices. The dry drone stays centered.

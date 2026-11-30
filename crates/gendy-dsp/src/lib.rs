@@ -3,8 +3,10 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 #[doc(hidden)]
 pub mod analysis;
 mod bandlimit;
+mod chaos;
 mod dual;
 use bandlimit::{Corners, Decimator, OVERSAMPLING};
+use chaos::Chaos;
 pub use dual::{
     experimental_preset, Direction, DualSettings, Interaction, SecondOscillator,
     EXPERIMENTAL_PRESET_NAMES,
@@ -16,6 +18,8 @@ mod advanced_tests;
 mod alias_tests;
 #[cfg(test)]
 mod barrier_tests;
+#[cfg(test)]
+mod chaos_tests;
 #[cfg(test)]
 mod click_tests;
 #[cfg(test)]
@@ -37,6 +41,14 @@ pub enum Distribution {
     Uniform,
     Gaussian,
     Cauchy,
+    /// Chaotic maps instead of random steps.
+    Logistic,
+    Henon,
+}
+impl Distribution {
+    pub fn chaotic(self) -> bool {
+        matches!(self, Self::Logistic | Self::Henon)
+    }
 }
 /// What happens to a walk that steps beyond its limits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,7 +137,10 @@ impl Rng {
     }
     fn step(&mut self, distribution: Distribution) -> f32 {
         match distribution {
-            Distribution::Uniform => self.next() * 2. - 1.,
+            // A chaotic oscillator doesn't come here: see `Oscillator::step`.
+            Distribution::Uniform | Distribution::Logistic | Distribution::Henon => {
+                self.next() * 2. - 1.
+            }
             Distribution::Gaussian => {
                 (self.next() + self.next() + self.next() + self.next() - 2.) * 0.6
             }
@@ -153,6 +168,8 @@ pub struct Oscillator {
     seed_setting: u32,
     amplitude_steps: [f32; MAX_POINTS],
     time_steps: [f32; MAX_POINTS],
+    /// Amplitude and time.
+    chaos: [Chaos; 2],
     count: usize,
     evolution_index: u64,
     mean: f32,
@@ -192,6 +209,7 @@ impl Oscillator {
             seed_setting: 1,
             amplitude_steps: [0.; MAX_POINTS],
             time_steps: [0.; MAX_POINTS],
+            chaos: [Chaos::new(), Chaos::new()],
             count: 12,
             evolution_index: 0,
             mean: 0.,
@@ -261,6 +279,7 @@ impl Oscillator {
         self.evolution_rng = Rng((seed ^ 0xA71391F281CA39).max(1));
         self.amplitude_steps.fill(0.);
         self.time_steps.fill(0.);
+        self.chaos.iter_mut().for_each(Chaos::restart);
         self.phase = 0.;
         self.evolution_index = 0;
         self.initialize(count.clamp(3, MAX_POINTS));
@@ -271,9 +290,17 @@ impl Oscillator {
         distribution: Distribution,
         point: usize,
         time: bool,
+        linked: bool,
         drive: Option<&SharedDrive>,
     ) -> f32 {
-        let independent = self.rng.step(distribution);
+        let independent = if !distribution.chaotic() {
+            self.rng.step(distribution)
+        } else if time && linked {
+            // A Hénon point has two coordinates: one moves its height, the other its time.
+            self.chaos[0].previous(point)
+        } else {
+            self.chaos[usize::from(time)].step(distribution, point, &mut self.rng)
+        };
         drive.map_or(independent, |d| {
             d.combine(independent, self.evolution_index, point, time)
         })
@@ -301,6 +328,7 @@ impl Oscillator {
                 self.evolution_rng = Rng((seed ^ 0xA71391F281CA39).max(1));
                 self.amplitude_steps.fill(0.);
                 self.time_steps.fill(0.);
+                self.chaos.iter_mut().for_each(Chaos::restart);
             }
             if advanced.update_probability < 1.
                 && self.evolution_rng.next() >= advanced.update_probability
@@ -312,12 +340,13 @@ impl Oscillator {
             } else {
                 (settings.distribution, settings.distribution)
             };
+            let linked = ad == td && td == Distribution::Henon;
             let limit = advanced.amplitude_limit.clamp(0.1, 1.);
             let low = advanced.duration_min.clamp(0.05, 1.);
             let high = advanced.duration_max.clamp(1.01, 4.);
             for i in 0..self.count {
-                let a = self.step(ad, i, false, drive);
-                let t = self.step(td, i, true, drive);
+                let a = self.step(ad, i, false, false, drive);
+                let t = self.step(td, i, true, linked, drive);
                 let t = t * (1. - advanced.coupling.abs()) + a * advanced.coupling;
                 let ai = advanced.amplitude_inertia.clamp(0., 0.98);
                 let ti = advanced.time_inertia.clamp(0., 0.98);
@@ -349,10 +378,11 @@ impl Oscillator {
                 }
             }
         } else {
+            let linked = settings.distribution == Distribution::Henon;
             for i in 0..self.count {
                 self.amplitudes[i] = settings.barrier.bound(
                     self.amplitudes[i]
-                        + self.step(settings.distribution, i, false, drive)
+                        + self.step(settings.distribution, i, false, false, drive)
                             * settings.amplitude
                             * amount,
                     -1.,
@@ -360,7 +390,7 @@ impl Oscillator {
                 );
                 self.durations[i] = settings.barrier.bound(
                     self.durations[i]
-                        + self.step(settings.distribution, i, true, drive)
+                        + self.step(settings.distribution, i, true, linked, drive)
                             * settings.time
                             * amount
                             * 2.,

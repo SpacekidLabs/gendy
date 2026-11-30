@@ -339,11 +339,7 @@ impl DualParams {
         set(
             setter,
             &self.distribution2,
-            match d.second.distribution {
-                gendy_dsp::Distribution::Uniform => Probability::Uniform,
-                gendy_dsp::Distribution::Gaussian => Probability::Gaussian,
-                gendy_dsp::Distribution::Cauchy => Probability::Cauchy,
-            },
+            Probability::from_dsp(d.second.distribution),
         );
     }
     pub fn matches(&self, d: &DualSettings) -> bool {

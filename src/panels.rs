@@ -63,6 +63,8 @@ fn probability(ui: &mut Ui, r: Rect, setter: &ParamSetter, p: &EnumParam<Probabi
             (Probability::Uniform, "Uniform"),
             (Probability::Gaussian, "Gaussian"),
             (Probability::Cauchy, "Cauchy"),
+            (Probability::Logistic, "Logistic"),
+            (Probability::Henon, "Hénon"),
         ],
     );
 }

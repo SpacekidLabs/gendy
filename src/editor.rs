@@ -72,7 +72,7 @@ fn tinted_button(ui: &mut Ui, rect: Rect, label: &str, fill: Color32) -> Respons
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(if label.len() > 10 || rect.width() < 50. {
+        FontId::proportional(if label.len() > 10 || rect.width() < 56. {
             10.
         } else {
             12.
@@ -219,11 +219,6 @@ type Sound = (f32, f32, f32, i32, f32, f32, f32, f32, Probability);
 fn preset_values(index: usize) -> Sound {
     if index >= 5 {
         let s = gendy_dsp::experimental_preset(index - 5);
-        let dist = match s.distribution {
-            gendy_dsp::Distribution::Uniform => Probability::Uniform,
-            gendy_dsp::Distribution::Gaussian => Probability::Gaussian,
-            gendy_dsp::Distribution::Cauchy => Probability::Cauchy,
-        };
         return (
             s.amplitude,
             s.time,
@@ -233,7 +228,7 @@ fn preset_values(index: usize) -> Sound {
             s.tone,
             s.attack,
             s.release,
-            dist,
+            Probability::from_dsp(s.distribution),
         );
     }
     match index {
@@ -547,15 +542,22 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
             colored_card(ui,rect(20.,564.,288.,100.),LILAC);
             colored_card(ui,rect(318.,564.,306.,100.),YELLOW);
             colored_card(ui,rect(634.,564.,346.,100.),BLUE);
-            mono(ui,pt(38.,578.),"PROBABILITY",12.,INK);
-            for (i,(label,dist)) in [("Uniform",Probability::Uniform),("Gaussian",Probability::Gaussian),("Cauchy",Probability::Cauchy)].iter().enumerate() {
-                if tinted_button(ui,rect(36.+i as f32*87.,603.,81.,29.),label,if p.distribution.value()==*dist { MINT } else { BG }).clicked() { change(setter,&p.distribution,*dist); }
+            mono(ui,pt(38.,576.),"DRIVE: RANDOM / CHAOTIC",12.,INK);
+            for (i,(label,dist,hint)) in [
+                ("Uniform",Probability::Uniform,"Random steps, spread evenly."),
+                ("Gaussian",Probability::Gaussian,"Random steps, mostly small."),
+                ("Cauchy",Probability::Cauchy,"Random steps with occasional large ones."),
+                ("Logistic map",Probability::Logistic,"Chaotic steps that swing back and forth: the wave leans to two shapes in turn, an octave below."),
+                ("Hénon map",Probability::Henon,"Chaotic steps in which the time of a point follows its height."),
+            ].into_iter().enumerate() {
+                let r=if i<3 { rect(36.+i as f32*87.,594.,81.,22.) } else { rect(36.+(i-3) as f32*130.5,619.,124.5,22.) };
+                if tinted_button(ui,r,label,if p.distribution.value()==dist { MINT } else { BG }).on_hover_text(hint).clicked() { change(setter,&p.distribution,dist); }
             }
             let voices=shared.voices.load(Ordering::Relaxed);
             for i in 0..8 {
-                ui.painter().circle_filled(pt(41.+i as f32*12.,647.),2.6,if i<voices { MINT } else { MUTED });
+                ui.painter().circle_filled(pt(41.+i as f32*12.,652.),2.6,if i<voices { MINT } else { MUTED });
             }
-            mono(ui,pt(151.,642.),format!("{voices} ACTIVE"),9.,INK);
+            mono(ui,pt(151.,647.),format!("{voices} ACTIVE"),9.,INK);
             mono(ui,pt(335.,578.),"PERFORMANCE",12.,INK);
             if tinted_button(ui,rect(333.,606.,96.,30.),"DRONE",if p.drone.value() { MINT } else { BG }).clicked() { change(setter,&p.drone,!p.drone.value()); }
             ui.scope_builder(UiBuilder::new().max_rect(rect(437.,606.,78.,30.)), |ui| {

@@ -10,6 +10,7 @@ A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`G
 - Bass no longer depends on the sample rate (the DC blocker now sits at 5 Hz everywhere).
 - Much less aliasing on high notes: the corners of the wave are band-limited.
 - Barriers: reflect, wrap or fold when a walk reaches its limit.
+- Chaotic drive: the logistic and Hénon maps beside the three random distributions.
 
 ## 0.5.1
 
