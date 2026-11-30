@@ -130,7 +130,7 @@ fn note_retrigger_repeats_stochastic_history_across_voice_allocations() {
     a.tune(301.25, 0., 48000.);
     b.tune(301.25, 0., 48000.);
     for _ in 0..12000 {
-        assert_eq!(a.sample(48000., &s, 1.), b.sample(48000., &s, 1.));
+        assert_eq!(a.sample(48000., &s, 1., 0.), b.sample(48000., &s, 1., 0.));
     }
     b.start(0, 60, 0.8, 2, false);
     let mut fresh = Voice::new(778);
@@ -138,8 +138,8 @@ fn note_retrigger_repeats_stochastic_history_across_voice_allocations() {
     fresh.tune(301.25, 0., 48000.);
     // Compare oscillator histories; the amplitude envelope may continue on a reused voice.
     for _ in 0..12000 {
-        b.sample(48000., &s, 1.);
-        fresh.sample(48000., &s, 1.);
+        b.sample(48000., &s, 1., 0.);
+        fresh.sample(48000., &s, 1., 0.);
     }
     assert_eq!(b.oscillator.amplitudes, fresh.oscillator.amplitudes);
     assert_eq!(b.oscillator.edges, fresh.oscillator.edges);

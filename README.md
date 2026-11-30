@@ -59,9 +59,11 @@ GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsoun
 - **Stereo width** spreads MIDI voices. The dry drone stays centered.
 - **Output** sets the final level before a soft saturation stage.
 
-Eight MIDI voices plus the independent drone. GENDY responds to sustain (CC64), pitch bend (±2 semitones per channel), all notes off (CC123) and all sound off (CC120). Transpose (±24 semitones) is in the host's parameter list.
+Eight MIDI voices plus the independent drone. GENDY responds to the mod wheel (CC1), sustain (CC64), pitch bend (per channel), all notes off (CC123) and all sound off (CC120). Transpose (±24 semitones) is in the host's parameter list.
 
-Loading a preset keeps your output level, transpose, drone, Mono, Glide and MTS-ESP settings.
+In **ADVANCED → PLAYING**, choose how far the mod wheel moves the mutation, how much further hard notes walk than soft ones, and the bend range (0 to 24 semitones).
+
+Loading a preset keeps your output level, transpose, drone, Mono, Glide, MTS-ESP, mod wheel, velocity and bend range settings.
 
 ### Mono and Glide
 

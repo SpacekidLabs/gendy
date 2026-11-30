@@ -12,6 +12,7 @@ A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`G
 - Barriers: reflect, wrap or fold when a walk reaches its limit.
 - Chaotic drive: the logistic and Hénon maps beside the three random distributions.
 - Drone is one button that holds the last note played (C3 if none). The note menu and Hold to Play are gone.
+- The mod wheel moves the mutation, harder notes can walk further, and the bend range is adjustable.
 
 ## 0.5.1
 

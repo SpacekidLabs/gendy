@@ -75,6 +75,50 @@ fn surface(ui: &mut Ui, r: Rect, id: &str, title: &str, f: impl FnOnce(&mut Ui, 
         ui.scope_builder(UiBuilder::new().max_rect(r), |ui| f(ui, r));
     });
 }
+/// What the keyboard's wheels and velocity do.
+fn playing(ui: &mut Ui, p: &GendyParams, setter: &ParamSetter, o: Pos2, w: f32) {
+    surface(
+        ui,
+        rect(o, 0., 76., w, 164.),
+        "playing",
+        "01 / WHEELS & VELOCITY",
+        |ui, r| {
+            dial(
+                ui,
+                r,
+                setter,
+                &p.wheel_mutation,
+                0,
+                3,
+                "Mod wheel",
+                MINT,
+                "How far the mod wheel takes amplitude and time drift towards their maximum.",
+            );
+            dial(
+                ui,
+                r,
+                setter,
+                &p.velocity_mutation,
+                1,
+                3,
+                "Velocity",
+                MINT,
+                "Harder notes walk further, soft ones less. At 0%, velocity only sets the level.",
+            );
+            dial(
+                ui,
+                r,
+                setter,
+                &p.bend_range,
+                2,
+                3,
+                "Bend range",
+                CORAL,
+                "Pitch bend range in semitones, up and down.",
+            );
+        },
+    );
+}
 #[allow(clippy::too_many_arguments)]
 fn dial<P: Param>(
     ui: &mut Ui,
@@ -117,8 +161,16 @@ impl EditorView {
                 ui,
                 o,
                 &mut self.section,
-                &[("OSC 1 / STOCHASTIC", 178.), ("OSC 2 / STOCHASTIC", 178.)],
+                &[
+                    ("OSC 1 / STOCHASTIC", 178.),
+                    ("OSC 2 / STOCHASTIC", 178.),
+                    ("PLAYING", 98.),
+                ],
             );
+            if self.section == 2 {
+                playing(ui, p, setter, o, width);
+                return;
+            }
             let index = self.section.min(1);
             let s = if index == 0 {
                 &p.synthesis

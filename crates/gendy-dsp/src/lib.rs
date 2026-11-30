@@ -23,6 +23,8 @@ mod chaos_tests;
 #[cfg(test)]
 mod click_tests;
 #[cfg(test)]
+mod controller_tests;
+#[cfg(test)]
 mod dual_tests;
 mod synthesis;
 pub use synthesis::SynthesisSettings;
@@ -101,6 +103,12 @@ pub struct Settings {
     pub freeze: bool,
     pub distribution: Distribution,
     pub barrier: Barrier,
+    /// How far the mod wheel moves the mutation (0..=1).
+    pub wheel_mutation: f32,
+    /// How much harder notes walk further than soft ones (0..=1).
+    pub velocity_mutation: f32,
+    /// Pitch bend range in semitones.
+    pub bend_range: f32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -121,6 +129,9 @@ impl Default for Settings {
             freeze: false,
             distribution: Distribution::Uniform,
             barrier: Barrier::Reflect,
+            wheel_mutation: 1.,
+            velocity_mutation: 0.,
+            bend_range: 2.,
         }
     }
 }
@@ -684,6 +695,16 @@ impl Voice {
             self.place = 0.5;
         }
     }
+    /// Scale the walks of `s` by how hard the note was played, then let the mod wheel take
+    /// them towards their maximum.
+    fn mutate(&self, s: &mut Settings, wheel: f32) {
+        let push = 4f32.powf(s.velocity_mutation * (2. * self.velocity - 1.));
+        let lift = s.wheel_mutation * wheel;
+        for amount in [&mut s.amplitude, &mut s.time] {
+            let scaled = *amount * push;
+            *amount = scaled + (1. - scaled).max(0.) * lift;
+        }
+    }
     fn advance_level(&mut self, sr: f32, attack: f32) {
         if self.level == self.velocity {
             return;
@@ -730,7 +751,7 @@ impl Voice {
         }
     }
     /// One output sample, as oversampled steps.
-    fn sample(&mut self, sr: f32, s: &Settings, pitch: f32) -> [f32; OVERSAMPLING] {
+    fn sample(&mut self, sr: f32, s: &Settings, pitch: f32, wheel: f32) -> [f32; OVERSAMPLING] {
         let mut out = [0.; OVERSAMPLING];
         if !self.active {
             return out;
@@ -778,18 +799,27 @@ impl Voice {
         }
         self.advance_pitch();
         let hz = self.frequency * pitch;
+        let mutates = wheel > 0. || s.velocity_mutation > 0.;
         if s.dual.enabled {
             let mut first = *s;
             let mut second = *s;
             s.dual.second.apply(&mut second);
             first.freeze |= s.dual.freeze1;
+            if mutates {
+                self.mutate(&mut first, wheel);
+                self.mutate(&mut second, wheel);
+            }
             out = self
                 .dual
                 .sample(&mut self.oscillator, hz, sr, &first, &second);
         } else {
             let sr = sr * OVERSAMPLING as f32;
+            let mut local = *s;
+            if mutates {
+                self.mutate(&mut local, wheel);
+            }
             for x in &mut out {
-                *x = self.oscillator.sample(hz, sr, s);
+                *x = self.oscillator.sample(hz, sr, &local);
             }
         }
         let gain = self.envelope * self.level * self.fade;
@@ -809,6 +839,46 @@ impl HeldNote {
         self.down || self.sustained
     }
 }
+/// A controller value that follows its target over a few milliseconds.
+#[derive(Clone, Copy, Default)]
+struct Glider {
+    value: f32,
+    target: f32,
+}
+impl Glider {
+    fn advance(&mut self, coefficient: f32) {
+        self.value += (self.target - self.value) * coefficient;
+        if (self.target - self.value).abs() < 1e-4 {
+            self.value = self.target;
+        }
+    }
+}
+/// Pitch bend of one channel. The wheel position stays apart from the range, so changing
+/// the range moves a held bend too.
+#[derive(Clone, Copy)]
+struct Bend {
+    position: f32,
+    semitones: Glider,
+    ratio: f32,
+}
+impl Default for Bend {
+    fn default() -> Self {
+        Self {
+            position: 0.,
+            semitones: Glider::default(),
+            ratio: 1.,
+        }
+    }
+}
+impl Bend {
+    fn advance(&mut self, range: f32, coefficient: f32) {
+        self.semitones.target = self.position * range;
+        if self.semitones.value != self.semitones.target {
+            self.semitones.advance(coefficient);
+            self.ratio = 2f32.powf(self.semitones.value / 12.);
+        }
+    }
+}
 pub struct Engine {
     voices: [Voice; VOICES],
     /// Stolen voices, fading out while the new notes attack.
@@ -820,7 +890,8 @@ pub struct Engine {
     pub sample_rate: f32,
     age: u64,
     sustain: [bool; 16],
-    bends: [f32; 16],
+    bends: [Bend; 16],
+    wheels: [Glider; 16],
     decimator: Decimator,
     lowpass: [f32; 2],
     lowpass2: [f32; 2],
@@ -844,7 +915,8 @@ impl Engine {
             sample_rate,
             age: 0,
             sustain: [false; 16],
-            bends: [1.; 16],
+            bends: [Bend::default(); 16],
+            wheels: [Glider::default(); 16],
             decimator: Decimator::new(),
             lowpass: [0.; 2],
             lowpass2: [0.; 2],
@@ -874,7 +946,8 @@ impl Engine {
         self.drone_on = false;
         self.keys.fill(HeldNote::default());
         self.sustain.fill(false);
-        self.bends.fill(1.);
+        self.bends.fill(Bend::default());
+        self.wheels.fill(Glider::default());
         self.decimator.clear();
         self.lowpass.fill(0.);
         self.lowpass2.fill(0.);
@@ -1064,7 +1137,9 @@ impl Engine {
         if channel >= 16 {
             return;
         }
-        if cc == 64 {
+        if cc == 1 {
+            self.wheels[channel as usize].target = value.clamp(0., 1.);
+        } else if cc == 64 {
             self.sustain[channel as usize] = value >= 0.5;
             if value < 0.5 {
                 for k in &mut self.keys[channel as usize * 128..(channel as usize + 1) * 128] {
@@ -1130,17 +1205,18 @@ impl Engine {
     }
     pub fn pitch_bend(&mut self, channel: u8, normalized: f32) {
         if channel < 16 {
-            self.bends[channel as usize] = 2f32.powf((normalized.clamp(0., 1.) - 0.5) * 4. / 12.);
+            self.bends[channel as usize].position = normalized.clamp(0., 1.) * 2. - 1.;
         }
     }
     pub fn drone(&mut self, on: bool, note: u8) {
-        self.drone_tuned(on, note, Some(equal_tempered(note)));
+        self.drone_tuned(on, 0, note, Some(equal_tempered(note)));
     }
-    pub fn drone_tuned(&mut self, on: bool, note: u8, frequency: Option<f32>) {
+    pub fn drone_tuned(&mut self, on: bool, channel: u8, note: u8, frequency: Option<f32>) {
         let hz = frequency.filter(|hz| valid_frequency(*hz));
-        let on = on && note <= 127 && hz.is_some();
+        let on = on && channel < 16 && note <= 127 && hz.is_some();
         if on {
-            let new_note = !self.drone_on || self.drone.note != note;
+            let new_note =
+                !self.drone_on || self.drone.note != note || self.drone.channel != channel;
             let glide = if self.drone.active && self.mono {
                 self.glide
             } else {
@@ -1148,7 +1224,7 @@ impl Engine {
             };
             if new_note {
                 self.drone
-                    .start(0, note, 0.75, 0, self.drone_on && self.mono);
+                    .start(channel, note, 0.75, 0, self.drone_on && self.mono);
             }
             self.drone.tune(hz.unwrap(), glide, self.sample_rate);
         } else {
@@ -1177,11 +1253,23 @@ impl Engine {
         let pitch = 2f32.powf(s.transpose / 12.);
         let mut bus = [[0.; OVERSAMPLING]; 2];
         let slide = 1. / (DECLICK * self.sample_rate);
+        for wheel in &mut self.wheels {
+            wheel.advance(slide);
+        }
+        for bend in &mut self.bends {
+            bend.advance(s.bend_range, slide);
+        }
         for v in self.voices.iter_mut().chain(&mut self.ghosts) {
             if !v.active {
                 continue;
             }
-            let x = v.sample(self.sample_rate, s, pitch * self.bends[v.channel as usize]);
+            let channel = v.channel as usize;
+            let x = v.sample(
+                self.sample_rate,
+                s,
+                pitch * self.bends[channel].ratio,
+                self.wheels[channel].value,
+            );
             v.place += (v.pan - v.place) * slide;
             let pan = (0.5 + (v.place - 0.5) * s.width) * FRAC_PI_2;
             let gains = [pan.cos() * 0.24, pan.sin() * 0.24];
@@ -1191,7 +1279,9 @@ impl Engine {
                 }
             }
         }
-        let drone = self.drone.sample(self.sample_rate, s, pitch);
+        // The drone answers to the wheel of the channel it was set from.
+        let wheel = self.wheels[self.drone.channel as usize].value;
+        let drone = self.drone.sample(self.sample_rate, s, pitch, wheel);
         for bus in &mut bus {
             for (bus, x) in bus.iter_mut().zip(drone) {
                 *bus += x * 0.24 * 0.707;
@@ -1297,9 +1387,9 @@ mod tests {
         assert!(!e.voices[0].held);
         e.note_on_tuned(0, 70, 1., Some(f32::NAN));
         assert!(!e.voices[0].held);
-        e.drone_tuned(true, 60, Some(371.25));
+        e.drone_tuned(true, 0, 60, Some(371.25));
         assert_eq!(e.drone.frequency, 371.25);
-        e.drone_tuned(true, 60, None);
+        e.drone_tuned(true, 0, 60, None);
         assert!(!e.drone.held);
     }
     #[test]

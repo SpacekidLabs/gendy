@@ -105,6 +105,12 @@ pub struct GendyParams {
     pub drone: BoolParam,
     #[id = "distribution"]
     pub distribution: EnumParam<Probability>,
+    #[id = "wheel-mut"]
+    pub wheel_mutation: FloatParam,
+    #[id = "vel-mut"]
+    pub velocity_mutation: FloatParam,
+    #[id = "bend-range"]
+    pub bend_range: IntParam,
     #[id = "barriers"]
     pub barriers: EnumParam<Limits>,
     #[nested(group = "Stochastic")]
@@ -186,6 +192,10 @@ impl Default for GendyParams {
             freeze: BoolParam::new("Freeze", false),
             drone: BoolParam::new("Drone", false),
             distribution: EnumParam::new("Probability", Probability::Uniform),
+            wheel_mutation: percent("Mod wheel to mutation", 1.),
+            velocity_mutation: percent("Velocity to mutation", 0.),
+            bend_range: IntParam::new("Bend range", 2, IntRange::Linear { min: 0, max: 24 })
+                .with_unit(" st"),
             barriers: EnumParam::new("Barriers", Limits::Reflect),
             synthesis: advanced::SynthesisParams::default(),
             dual: dual::DualParams::default(),
@@ -211,6 +221,9 @@ impl GendyParams {
             freeze: self.freeze.value(),
             distribution: self.distribution.value().dsp(),
             barrier: self.barriers.value().dsp(),
+            wheel_mutation: self.wheel_mutation.smoothed.next(),
+            velocity_mutation: self.velocity_mutation.smoothed.next(),
+            bend_range: self.bend_range.value() as f32,
         }
     }
 }
@@ -347,7 +360,8 @@ impl Plugin for Gendy {
                 event = context.next_event();
             }
             let settings = self.params.settings();
-            self.engine.drone_tuned(drone, drone_note, drone_frequency);
+            self.engine
+                .drone_tuned(drone, drone_channel, drone_note, drone_frequency);
             let output = self.engine.sample(&settings);
             for (channel, sample) in frame.into_iter().enumerate() {
                 *sample = output[channel];
@@ -420,6 +434,19 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn playing_controls_are_saved_parameters() {
+        let params = GendyParams::default();
+        let ids: Vec<_> = params
+            .param_map()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        for id in ["wheel-mut", "vel-mut", "bend-range"] {
+            assert!(ids.iter().any(|i| i == id));
+        }
+        assert_eq!(params.bend_range.value(), 2);
     }
     #[test]
     fn removed_controls_are_gone_and_parameter_ids_are_unique() {
