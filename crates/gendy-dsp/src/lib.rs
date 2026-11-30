@@ -1,13 +1,19 @@
 //! Allocation-free, deterministic, pitch-normalized dynamic stochastic synthesis.
 use std::f32::consts::{FRAC_PI_2, TAU};
+#[doc(hidden)]
+pub mod analysis;
+mod bandlimit;
 mod dual;
+use bandlimit::{Corners, Decimator, OVERSAMPLING};
 pub use dual::{
     experimental_preset, Direction, DualSettings, Interaction, SecondOscillator,
     EXPERIMENTAL_PRESET_NAMES,
 };
-use dual::{DualVoice, OscSample, SharedDrive};
+use dual::{DualVoice, SharedDrive};
 #[cfg(test)]
 mod advanced_tests;
+#[cfg(test)]
+mod alias_tests;
 #[cfg(test)]
 mod click_tests;
 #[cfg(test)]
@@ -114,6 +120,25 @@ pub struct Oscillator {
     evolution_index: u64,
     mean: f32,
     old_mean: f32,
+    /// Read position minus carrier phase (0 unless another oscillator modulates it).
+    displacement: f32,
+    /// Segment under the read position, in the old and the new shape.
+    segments: [usize; 2],
+    corners: Corners,
+    last: f32,
+    jump: f32,
+    glue: bool,
+}
+/// One oversampled step. `audio` has band-limited corners; `centered` is the modulator.
+pub(crate) struct OscSample {
+    pub audio: f32,
+    pub centered: f32,
+}
+/// How far another oscillator moves the read position away from the carrier phase.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Displacement {
+    pub offset: f32,
+    pub warp: f32,
 }
 impl Oscillator {
     pub fn new(seed: u64) -> Self {
@@ -134,6 +159,12 @@ impl Oscillator {
             evolution_index: 0,
             mean: 0.,
             old_mean: 0.,
+            displacement: 0.,
+            segments: [0; 2],
+            corners: Corners::default(),
+            last: 0.,
+            jump: 0.,
+            glue: false,
         };
         result.initialize(12);
         result
@@ -168,11 +199,14 @@ impl Oscillator {
         // Resample the existing shape so a point-count change preserves its boundary.
         let mut amplitudes = [0.; MAX_POINTS];
         for (i, amplitude) in amplitudes.iter_mut().enumerate().take(count) {
+            let phase = i as f32 / count as f32;
+            let segment = Self::locate(&self.edges, self.count, phase, 0);
             *amplitude = Self::read(
                 &self.amplitudes,
                 &self.edges,
                 self.count,
-                i as f32 / count as f32,
+                segment,
+                phase,
                 curve,
             );
         }
@@ -181,7 +215,9 @@ impl Oscillator {
         self.durations.fill(1.);
         self.normalize();
     }
-    fn restart(&mut self, seed: u32, note: u8, count: usize) {
+    /// Start over. With `smooth`, the output slides there from where it was.
+    fn restart(&mut self, seed: u32, note: u8, count: usize, smooth: bool) {
+        self.glue = smooth;
         let seed = (seed as u64).wrapping_mul(0x9e3779b97f4a7c15)
             ^ (note as u64 + 1).wrapping_mul(0xA71391F281CA39);
         self.rng = Rng(seed.max(1));
@@ -191,6 +227,7 @@ impl Oscillator {
         self.phase = 0.;
         self.evolution_index = 0;
         self.initialize(count.clamp(3, MAX_POINTS));
+        self.segments = [0; 2];
     }
     fn step(
         &mut self,
@@ -298,92 +335,192 @@ impl Oscillator {
         self.normalize();
         self.evolution_index = self.evolution_index.wrapping_add(1);
     }
+    /// The segment that holds `phase` (0..1), usually the one it was in before.
+    fn locate(edges: &[f32; MAX_POINTS + 1], n: usize, phase: f32, hint: usize) -> usize {
+        let mut i = hint.min(n - 1);
+        while i > 0 && phase < edges[i] {
+            i -= 1;
+        }
+        while i + 1 < n && phase >= edges[i + 1] {
+            i += 1;
+        }
+        i
+    }
     fn read(
         amp: &[f32; MAX_POINTS],
         edges: &[f32; MAX_POINTS + 1],
         n: usize,
+        i: usize,
         phase: f32,
         curve: f32,
     ) -> f32 {
-        let mut i = 0;
-        while i + 1 < n && phase >= edges[i + 1] {
-            i += 1;
-        }
         let t = ((phase - edges[i]) / (edges[i + 1] - edges[i])).clamp(0., 1.);
         let t = t + (t * t * (3. - 2. * t) - t) * curve;
         amp[i] + (amp[(i + 1) % n] - amp[i]) * t
     }
-    pub fn sample(&mut self, frequency: f32, sample_rate: f32, settings: &Settings) -> f32 {
-        // Point-count automation is applied only at a cycle boundary.
-        let a = Self::read(
-            &self.old,
-            &self.old_edges,
-            self.count,
-            self.phase,
-            settings.curve,
-        );
-        let b = Self::read(
-            &self.amplitudes,
-            &self.edges,
-            self.count,
-            self.phase,
-            settings.curve,
-        );
-        // Morph through each cycle: the boundary is continuous even while point zero moves.
-        let output = a + (b - a) * self.phase;
-        self.phase += (frequency / sample_rate).clamp(0., 0.45);
-        if self.phase >= 1. {
-            self.phase -= 1.;
-            let count = settings.points.clamp(3, MAX_POINTS);
-            if count != self.count {
-                self.resize(count, settings.curve);
-            }
-            self.evolve(settings, frequency, None);
-        }
-        output
+    /// The old and the new shape at `phase`.
+    fn shapes(&mut self, phase: f32, curve: f32) -> (f32, f32) {
+        let n = self.count;
+        self.segments = [
+            Self::locate(&self.old_edges, n, phase, self.segments[0]),
+            Self::locate(&self.edges, n, phase, self.segments[1]),
+        ];
+        let [i, j] = self.segments;
+        (
+            Self::read(&self.old, &self.old_edges, n, i, phase, curve),
+            Self::read(&self.amplitudes, &self.edges, n, j, phase, curve),
+        )
     }
-    fn sample_dual(
+    /// Band-limit every breakpoint between two read positions. The positions aren't
+    /// wrapped; they are reached at `time` (0..=1 within this step), when the old shape
+    /// has the weight `1 - morph` and the new one `morph`.
+    fn cross(&mut self, from: f32, to: f32, time: [f32; 2], morph: [f32; 2], curve: f32) {
+        let duration = time[1] - time[0];
+        if to == from || duration <= 0. || curve >= 0.999 {
+            return;
+        }
+        let n = self.count;
+        let speed = (to - from) / duration;
+        // Slopes of the (partly smoothed) segments at their ends.
+        let scale = (1. - curve) * speed.abs();
+        for table in 0..2 {
+            let (amp, edges) = if table == 0 {
+                (&self.old, &self.old_edges)
+            } else {
+                (&self.amplitudes, &self.edges)
+            };
+            let slope = |i: usize| (amp[(i + 1) % n] - amp[i]) / (edges[i + 1] - edges[i]);
+            let mut turn = from.floor();
+            let mut i = Self::locate(edges, n, from - turn, self.segments[table]);
+            // Bounded: a step never goes around more than a few times.
+            for _ in 0..4 * MAX_POINTS {
+                let up = to > from;
+                let edge = turn + if up { edges[i + 1] } else { edges[i] };
+                if if up { edge > to } else { edge <= to } {
+                    break;
+                }
+                let next = if up {
+                    if i + 1 == n {
+                        turn += 1.;
+                        0
+                    } else {
+                        i + 1
+                    }
+                } else if i == 0 {
+                    turn -= 1.;
+                    n - 1
+                } else {
+                    i - 1
+                };
+                let at = (edge - from) / (to - from);
+                let weight = morph[0] + (morph[1] - morph[0]) * at;
+                let weight = if table == 0 { 1. - weight } else { weight };
+                let change = if up {
+                    slope(next) - slope(i)
+                } else {
+                    slope(i) - slope(next)
+                };
+                let moment = time[0] + duration * at;
+                self.corners
+                    .add(change * scale * weight, (1. - moment).clamp(0., 1.));
+                i = next;
+            }
+            self.segments[table] = i;
+        }
+    }
+    /// Advance by one step of `sr` and return the sample there.
+    pub(crate) fn tick(
         &mut self,
         frequency: f32,
         sr: f32,
         settings: &Settings,
-        offset: f32,
-        warp: f32,
-        drive: &SharedDrive,
+        shift: Displacement,
+        drive: Option<&SharedDrive>,
     ) -> OscSample {
-        let read_phase = if offset == 0. && warp == 0. {
-            self.phase
+        let curve = settings.curve;
+        let dt = (frequency / sr).clamp(0., 0.45);
+        self.corners.step();
+        let before = self.phase;
+        let ahead = before + dt;
+        let wraps = ahead >= 1.;
+        let phase = if wraps { ahead - 1. } else { ahead };
+        let from = self.displacement;
+        let displacement = if shift.warp == 0. {
+            shift.offset
         } else {
-            (self.phase + offset + warp * (TAU * self.phase).sin() / TAU).rem_euclid(1.)
+            shift.offset + shift.warp * (TAU * phase).sin() / TAU
         };
-        let a = Self::read(
-            &self.old,
-            &self.old_edges,
-            self.count,
-            read_phase,
-            settings.curve,
-        );
-        let b = Self::read(
-            &self.amplitudes,
-            &self.edges,
-            self.count,
-            read_phase,
-            settings.curve,
-        );
-        // Generation morph follows the carrier clock, never the displaced read phase.
-        let audio = a + (b - a) * self.phase;
-        let mean = self.old_mean + (self.mean - self.old_mean) * self.phase;
-        let centered = ((audio - mean) * 0.5).clamp(-1., 1.);
-        self.phase += (frequency / sr).clamp(0., 0.45);
-        if self.phase >= 1. {
-            self.phase -= 1.;
+        if wraps {
+            let moment = (1. - before) / dt;
+            let there = from + (displacement - from) * moment;
+            self.cross(before + from, 1. + there, [0., moment], [before, 1.], curve);
+            let position = there.rem_euclid(1.);
+            let (a, b) = self.shapes(position, curve);
+            // Point-count automation is applied only at a cycle boundary.
             let count = settings.points.clamp(3, MAX_POINTS);
             if count != self.count {
-                self.resize(count, settings.curve);
+                self.resize(count, curve);
             }
-            self.evolve(settings, frequency, Some(drive));
+            self.evolve(settings, frequency, drive);
+            let (c, d) = self.shapes(position, curve);
+            // The morph changes direction here, also where no breakpoint is crossed.
+            self.corners
+                .add(((d - c) - (b - a)) * dt, (1. - moment).clamp(0., 1.));
+            self.cross(
+                there,
+                phase + displacement,
+                [moment, 1.],
+                [0., phase],
+                curve,
+            );
+        } else {
+            self.cross(
+                before + from,
+                phase + displacement,
+                [0., 1.],
+                [before, phase],
+                curve,
+            );
         }
-        OscSample { audio, centered }
+        self.phase = phase;
+        self.displacement = displacement;
+        let position = if displacement == 0. {
+            phase
+        } else {
+            (phase + displacement).rem_euclid(1.)
+        };
+        let (a, b) = self.shapes(position, curve);
+        // Morph through each cycle: the boundary is continuous even while point zero moves.
+        // The morph follows the carrier clock, never the displaced read position.
+        let mut value = a + (b - a) * phase;
+        let mean = self.old_mean + (self.mean - self.old_mean) * phase;
+        let centered = ((value - mean) * 0.5).clamp(-1., 1.);
+        if self.glue {
+            self.glue = false;
+            self.jump = self.last - value;
+        }
+        if self.jump != 0. {
+            value += self.jump;
+            self.jump *= 1. - 1. / (0.4 * DECLICK * sr);
+            if self.jump.abs() < 1e-6 {
+                self.jump = 0.;
+            }
+        }
+        self.last = value;
+        OscSample {
+            audio: self.corners.output(value),
+            centered,
+        }
+    }
+    pub fn sample(&mut self, frequency: f32, sample_rate: f32, settings: &Settings) -> f32 {
+        self.tick(
+            frequency,
+            sample_rate,
+            settings,
+            Displacement::default(),
+            None,
+        )
+        .audio
     }
     pub fn count(&self) -> usize {
         self.count
@@ -406,9 +543,6 @@ struct Voice {
     /// 1, or falling to 0 once another note has taken this voice's place.
     fade: f32,
     fading: bool,
-    /// Last oscillator value, and what is left of a jump away from it.
-    last: f32,
-    jump: f32,
     oscillator: Oscillator,
     dual: DualVoice,
     was_dual: bool,
@@ -436,8 +570,6 @@ impl Voice {
             place: 0.5,
             fade: 1.,
             fading: false,
-            last: 0.,
-            jump: 0.,
             oscillator: Oscillator::new(seed),
             dual: DualVoice::new(seed),
             was_dual: false,
@@ -465,7 +597,6 @@ impl Voice {
             self.envelope = 0.;
             self.level = velocity;
             self.place = self.pan;
-            self.jump = 0.;
             self.fade = 1.;
             self.fading = false;
         }
@@ -531,40 +662,41 @@ impl Voice {
             }
         }
     }
-    fn sample(&mut self, sr: f32, s: &Settings, pitch: f32) -> f32 {
+    /// One output sample, as oversampled steps.
+    fn sample(&mut self, sr: f32, s: &Settings, pitch: f32) -> [f32; OVERSAMPLING] {
+        let mut out = [0.; OVERSAMPLING];
         if !self.active {
-            return 0.;
+            return out;
         }
         if self.fading {
             self.fade -= 1. / (DECLICK * sr);
             if self.fade <= 0. {
                 self.active = false;
-                return 0.;
+                return out;
             }
         }
         self.advance_level(sr, s.attack);
-        let mut jumps = false;
         if self.new_onset && s.synthesis.enabled && s.synthesis.retrigger {
-            jumps = true;
             self.oscillator
-                .restart(s.synthesis.seed, self.note, s.points);
+                .restart(s.synthesis.seed, self.note, s.points, self.restart);
             self.oscillator.seed_setting = s.synthesis.seed;
         }
         if s.dual.enabled {
-            if !self.was_dual || self.new_onset {
-                jumps = true;
+            if !self.was_dual || (self.new_onset && !self.restart) {
                 self.dual.clear_filters();
             }
             let second = &s.dual.second;
             if self.new_onset && second.synthesis.enabled && second.synthesis.retrigger {
-                self.dual
-                    .oscillator
-                    .restart(second.synthesis.seed, self.note, second.points);
+                self.dual.oscillator.restart(
+                    second.synthesis.seed,
+                    self.note,
+                    second.points,
+                    self.restart,
+                );
                 self.dual.oscillator.seed_setting = second.synthesis.seed;
             }
         }
         self.was_dual = s.dual.enabled;
-        jumps &= self.restart;
         self.restart = false;
         self.new_onset = false;
         if self.held || self.sustained {
@@ -574,36 +706,27 @@ impl Voice {
             if self.envelope < 0.00001 {
                 self.envelope = 0.;
                 self.active = false;
-                return 0.;
+                return out;
             }
         }
         self.advance_pitch();
         let hz = self.frequency * pitch;
-        let signal = if s.dual.enabled {
+        if s.dual.enabled {
             let mut first = *s;
             let mut second = *s;
             s.dual.second.apply(&mut second);
             first.freeze |= s.dual.freeze1;
-            self.dual
-                .sample(&mut self.oscillator, hz, sr, &first, &second)
+            out = self
+                .dual
+                .sample(&mut self.oscillator, hz, sr, &first, &second);
         } else {
-            let mut sum = 0.;
-            for _ in 0..4 {
-                sum += self.oscillator.sample(hz, sr * 4., s);
+            let sr = sr * OVERSAMPLING as f32;
+            for x in &mut out {
+                *x = self.oscillator.sample(hz, sr, s);
             }
-            sum * 0.25
-        };
-        // A sounding voice whose oscillator starts over slides there from where it was.
-        if jumps {
-            self.jump = self.last - signal;
         }
-        let signal = signal + self.jump;
-        self.jump *= 1. - 1. / (0.4 * DECLICK * sr);
-        if self.jump.abs() < 1e-6 {
-            self.jump = 0.;
-        }
-        self.last = signal;
-        signal * self.envelope * self.level * self.fade
+        let gain = self.envelope * self.level * self.fade;
+        out.map(|x| x * gain)
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -631,6 +754,7 @@ pub struct Engine {
     age: u64,
     sustain: [bool; 16],
     bends: [f32; 16],
+    decimator: Decimator,
     lowpass: [f32; 2],
     lowpass2: [f32; 2],
     dc_x: [f32; 2],
@@ -654,6 +778,7 @@ impl Engine {
             age: 0,
             sustain: [false; 16],
             bends: [1.; 16],
+            decimator: Decimator::new(),
             lowpass: [0.; 2],
             lowpass2: [0.; 2],
             dc_x: [0.; 2],
@@ -683,6 +808,7 @@ impl Engine {
         self.keys.fill(HeldNote::default());
         self.sustain.fill(false);
         self.bends.fill(1.);
+        self.decimator.clear();
         self.lowpass.fill(0.);
         self.lowpass2.fill(0.);
         self.dc_x.fill(0.);
@@ -982,21 +1108,29 @@ impl Engine {
                 1. - (-TAU * s.tone.clamp(80., self.sample_rate * 0.45) / self.sample_rate).exp();
         }
         let pitch = 2f32.powf(s.transpose / 12.);
-        let mut out = [0.; 2];
+        let mut bus = [[0.; OVERSAMPLING]; 2];
         let slide = 1. / (DECLICK * self.sample_rate);
         for v in self.voices.iter_mut().chain(&mut self.ghosts) {
             if !v.active {
                 continue;
             }
-            let x = v.sample(self.sample_rate, s, pitch * self.bends[v.channel as usize]) * 0.24;
+            let x = v.sample(self.sample_rate, s, pitch * self.bends[v.channel as usize]);
             v.place += (v.pan - v.place) * slide;
-            let pan = 0.5 + (v.place - 0.5) * s.width;
-            out[0] += x * (pan * FRAC_PI_2).cos();
-            out[1] += x * (pan * FRAC_PI_2).sin();
+            let pan = (0.5 + (v.place - 0.5) * s.width) * FRAC_PI_2;
+            let gains = [pan.cos() * 0.24, pan.sin() * 0.24];
+            for (bus, gain) in bus.iter_mut().zip(gains) {
+                for (bus, x) in bus.iter_mut().zip(x) {
+                    *bus += x * gain;
+                }
+            }
         }
-        let drone = self.drone.sample(self.sample_rate, s, pitch) * 0.24;
-        out[0] += drone * 0.707;
-        out[1] += drone * 0.707;
+        let drone = self.drone.sample(self.sample_rate, s, pitch);
+        for bus in &mut bus {
+            for (bus, x) in bus.iter_mut().zip(drone) {
+                *bus += x * 0.24 * 0.707;
+            }
+        }
+        let mut out = self.decimator.process(&bus);
         for (c, out) in out.iter_mut().enumerate() {
             let dc = *out - self.dc_x[c] + self.dc_coeff * self.dc_y[c];
             self.dc_x[c] = *out;

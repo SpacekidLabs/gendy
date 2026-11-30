@@ -118,20 +118,26 @@ fn pm_changes_read_phase_without_detuning_the_carrier_clock() {
     };
     let mut a = Oscillator::new(11);
     let mut b = a.clone();
+    let shifted = |offset| Displacement { offset, warp: 0. };
     let mut difference = 0.;
     for i in 0..96000 {
         let offset = 0.15 * (TAU * i as f32 * 217. / 48000.).sin();
-        let x = a.sample_dual(432.123, 48000., &s, offset, 0., &d).audio;
-        let y = b.sample_dual(432.123, 48000., &s, 0., 0., &d).audio;
+        let x = a.tick(432.123, 48000., &s, shifted(offset), Some(&d)).audio;
+        let y = b.tick(432.123, 48000., &s, shifted(0.), Some(&d)).audio;
         difference += (x - y).abs();
         assert_eq!(a.phase, b.phase);
         assert_eq!(a.evolution_index, b.evolution_index);
     }
     assert!(difference > 100.);
+    // Corners crossed on the way back stay in flight for three steps.
+    for _ in 0..4 {
+        a.tick(432.123, 48000., &s, shifted(0.), Some(&d));
+        b.tick(432.123, 48000., &s, shifted(0.), Some(&d));
+    }
     for _ in 0..1000 {
         assert_eq!(
-            a.sample_dual(432.123, 48000., &s, 0., 0., &d).audio,
-            b.sample_dual(432.123, 48000., &s, 0., 0., &d).audio
+            a.tick(432.123, 48000., &s, shifted(0.), Some(&d)).audio,
+            b.tick(432.123, 48000., &s, shifted(0.), Some(&d)).audio
         );
     }
 }

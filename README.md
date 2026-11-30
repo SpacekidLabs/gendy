@@ -91,7 +91,7 @@ Each oscillator keeps a list of amplitudes and positive segment durations, and b
 
 This is a **musically tuned variant**, not a bit-exact GENDY1: cycle length is pitch-normalized, the waveform morphs between generations, and roundness is adjustable.
 
-The oscillator runs at 4× sample rate with box averaging (Dual at 8× with a fourth-order low-pass). That reduces aliasing but isn't fully band-limited, so aggressive shapes at high pitches can alias. FM is linear and stays at positive frequencies, PM displaces phase reads without changing the carrier clock, and phase distortion is a continuous, monotonic warp.
+The oscillators run at 4× the sample rate with band-limited corners (polyBLAMP), and one 128-tap filter brings the sum of all voices down (16 samples of delay). Dual's modulation can still alias at extreme depths on high notes. FM is linear and stays at positive frequencies, PM displaces phase reads without changing the carrier clock, and phase distortion is a continuous, monotonic warp.
 
 The audio thread uses fixed voice arrays, takes no locks and allocates nothing. A fixed seed makes offline rendering reproducible. Waveform history isn't saved, so a recalled session starts with a fresh history.
 

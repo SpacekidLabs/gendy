@@ -8,6 +8,7 @@ A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`G
 - Removed: the Acoustic layer, the pitch envelope and the Space echo.
 - Restrikes, legato velocity changes, voice stealing and switching between Mono and Poly no longer click. Notes held by the pedal are no longer stolen before notes held by a key.
 - Bass no longer depends on the sample rate (the DC blocker now sits at 5 Hz everywhere).
+- Much less aliasing on high notes: the corners of the wave are band-limited.
 
 ## 0.5.1
 

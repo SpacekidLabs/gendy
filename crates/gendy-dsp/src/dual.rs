@@ -1,5 +1,5 @@
 //! Two independently evolving GENDY oscillators with a feed-forward modulation path.
-use super::{Distribution, Oscillator, Settings, SynthesisSettings, TAU};
+use super::{Displacement, Distribution, Oscillator, Settings, SynthesisSettings, OVERSAMPLING};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Interaction {
@@ -131,38 +131,6 @@ impl SharedDrive {
     }
 }
 
-pub(crate) struct OscSample {
-    pub audio: f32,
-    pub centered: f32,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Lowpass {
-    b: [f32; 3],
-    a: [f32; 2],
-    z: [f32; 2],
-}
-impl Lowpass {
-    fn configure(&mut self, hz: f32, sr: f32, q: f32) {
-        let w = TAU * hz.min(sr * 0.45) / sr;
-        let cos = w.cos();
-        let alpha = w.sin() / (2. * q);
-        let a0 = 1. + alpha;
-        self.b = [
-            (1. - cos) * 0.5 / a0,
-            (1. - cos) / a0,
-            (1. - cos) * 0.5 / a0,
-        ];
-        self.a = [-2. * cos / a0, (1. - alpha) / a0];
-    }
-    fn sample(&mut self, x: f32) -> f32 {
-        let y = self.b[0] * x + self.z[0];
-        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
-        self.z[1] = self.b[2] * x - self.a[1] * y;
-        y
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct DualVoice {
     pub oscillator: Oscillator,
@@ -171,7 +139,6 @@ pub(crate) struct DualVoice {
     mod_coefficient: f64,
     last_bandwidth: f32,
     last_sr: f32,
-    antialias: [Lowpass; 2],
     mode: Interaction,
     direction: Direction,
     routing_fade: f32,
@@ -185,7 +152,6 @@ impl DualVoice {
             mod_coefficient: 0.,
             last_bandwidth: -1.,
             last_sr: 0.,
-            antialias: [Lowpass::default(); 2],
             mode: Interaction::Fm,
             direction: Direction::TwoToOne,
             routing_fade: 0.,
@@ -193,9 +159,6 @@ impl DualVoice {
     }
     pub fn clear_filters(&mut self) {
         self.mod_low = [0.; 2];
-        for filter in &mut self.antialias {
-            filter.z = [0.; 2];
-        }
         self.routing_fade = 0.;
     }
     fn modulation(&mut self, x: f32) -> f32 {
@@ -211,12 +174,14 @@ impl DualVoice {
         m: f32,
         drive: &SharedDrive,
     ) -> f32 {
-        let (frequency, offset, warp) = match s.dual.mode {
-            Interaction::Fm => ((hz * (1. + 2. * m)).clamp(0.001, sr * 0.45), 0., 0.),
-            Interaction::Pm => (hz, m * 0.5, 0.),
-            Interaction::PhaseDistortion => (hz, 0., m * 0.98),
-        };
-        osc.sample_dual(frequency, sr, s, offset, warp, drive).audio
+        let mut shift = Displacement::default();
+        let mut frequency = hz;
+        match s.dual.mode {
+            Interaction::Fm => frequency = (hz * (1. + 2. * m)).clamp(0.001, sr * 0.45),
+            Interaction::Pm => shift.offset = m * 0.5,
+            Interaction::PhaseDistortion => shift.warp = m * 0.98,
+        }
+        osc.tick(frequency, sr, s, shift, Some(drive)).audio
     }
     pub fn sample(
         &mut self,
@@ -225,13 +190,11 @@ impl DualVoice {
         sr: f32,
         s1: &Settings,
         s2: &Settings,
-    ) -> f32 {
+    ) -> [f32; OVERSAMPLING] {
         let d = &s1.dual;
-        let osr = sr * 8.;
+        let osr = sr * OVERSAMPLING as f32;
         if self.last_sr != sr {
             self.last_sr = sr;
-            self.antialias[0].configure(sr * 0.45, osr, 0.5411961);
-            self.antialias[1].configure(sr * 0.45, osr, 1.306563);
             self.last_bandwidth = -1.;
         }
         if self.last_bandwidth != d.bandwidth {
@@ -253,32 +216,29 @@ impl DualVoice {
             amplitude: d.correlation_amplitude,
             time: d.correlation_time,
         };
-        let mut result = 0.;
-        for _ in 0..8 {
+        let still = Displacement::default();
+        let mut out = [0.; OVERSAMPLING];
+        for out in &mut out {
             self.routing_fade = (self.routing_fade + 1. / (osr * 0.005)).min(1.);
             let depth = d.depth.clamp(0., 1.) * self.routing_fade;
             let (a, b) = match d.direction {
                 Direction::OneToTwo => {
-                    let a = first.sample_dual(f1, osr, s1, 0., 0., &drive);
+                    let a = first.tick(f1, osr, s1, still, Some(&drive));
                     let m = self.modulation(a.centered) * depth;
                     let b = Self::carrier(&mut self.oscillator, f2, osr, s2, m, &drive);
                     (a.audio, b)
                 }
                 Direction::TwoToOne => {
-                    let b = self.oscillator.sample_dual(f2, osr, s2, 0., 0., &drive);
+                    let b = self.oscillator.tick(f2, osr, s2, still, Some(&drive));
                     let m = self.modulation(b.centered) * depth;
                     let a = Self::carrier(first, f1, osr, s1, m, &drive);
                     (a, b.audio)
                 }
             };
             // Levels affect the audible mixer only: a muted oscillator can still modulate.
-            let mut x = a * d.level1 * (1. - d.mix) + b * d.level2 * d.mix;
-            for filter in &mut self.antialias {
-                x = filter.sample(x);
-            }
-            result = x;
+            *out = a * d.level1 * (1. - d.mix) + b * d.level2 * d.mix;
         }
-        result
+        out
     }
 }
 
