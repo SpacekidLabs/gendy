@@ -28,6 +28,8 @@ mod interact_tests;
 mod shape;
 #[cfg(test)]
 mod shape_tests;
+#[cfg(test)]
+mod squeeze_tests;
 mod walk;
 #[cfg(test)]
 mod walk_tests;
@@ -115,6 +117,8 @@ pub struct Settings {
     pub wheel_mutation: f32,
     /// How much harder notes walk further than soft ones (0..=1).
     pub velocity_mutation: f32,
+    /// How much softer notes are squeezed into a narrow band of heights (0..=1).
+    pub velocity_squeeze: f32,
     /// Pitch bend range in semitones.
     pub bend_range: f32,
     /// What the walks of all voices start from.
@@ -146,6 +150,7 @@ impl Default for Settings {
             shape: Shape::Sine,
             wheel_mutation: 1.,
             velocity_mutation: 0.,
+            velocity_squeeze: 0.,
             bend_range: 2.,
             seed: 1,
             retrigger: false,
@@ -195,6 +200,13 @@ pub struct Oscillator {
     base_seed: u64,
     seed_setting: u32,
     heights: Track,
+    /// The heights without a squeeze, and the ones squeezed below `ceiling`. The wave is
+    /// the squeezed one, brought to the level of the free one.
+    free: [f32; MAX_POINTS],
+    squeezed: [f32; MAX_POINTS],
+    tight: Track,
+    /// How high the points of this note may go: 1 is no squeeze.
+    pub(crate) ceiling: f32,
     lengths: Track,
     /// Amplitude and time.
     chaos: [Chaos; 2],
@@ -236,6 +248,10 @@ impl Oscillator {
             base_seed: seed.max(1),
             seed_setting: 1,
             heights: Track::new(),
+            free: [0.; MAX_POINTS],
+            squeezed: [0.; MAX_POINTS],
+            tight: Track::new(),
+            ceiling: 1.,
             lengths: Track::new(),
             chaos: [Chaos::new(), Chaos::new()],
             count: 12,
@@ -264,6 +280,9 @@ impl Oscillator {
     fn place(&mut self, shape: Shape, seed: u64) {
         shape.points(self.count, seed, &mut self.amplitudes, &mut self.durations);
         self.heights.start(&self.amplitudes);
+        self.tight.follow(&self.heights);
+        self.free = self.amplitudes;
+        self.squeezed = self.amplitudes;
         self.lengths.start(&self.durations);
         self.normalize();
     }
@@ -284,21 +303,17 @@ impl Oscillator {
     }
     fn resize(&mut self, count: usize, curve: f32) {
         // Resample the existing shape so a point-count change preserves its boundary.
-        let mut amplitudes = [0.; MAX_POINTS];
-        for (i, amplitude) in amplitudes.iter_mut().enumerate().take(count) {
-            let phase = i as f32 / count as f32;
-            let segment = Self::locate(&self.edges, self.count, phase, 0);
-            *amplitude = Self::read(
-                &self.amplitudes,
-                &self.edges,
-                self.count,
-                segment,
-                phase,
-                curve,
-            );
+        for heights in [&mut self.amplitudes, &mut self.free, &mut self.squeezed] {
+            let mut resampled = [0.; MAX_POINTS];
+            for (i, height) in resampled.iter_mut().enumerate().take(count) {
+                let phase = i as f32 / count as f32;
+                let segment = Self::locate(&self.edges, self.count, phase, 0);
+                *height = Self::read(heights, &self.edges, self.count, segment, phase, curve);
+            }
+            *heights = resampled;
         }
-        self.amplitudes = amplitudes;
         self.heights.resize(self.count, count);
+        self.tight.resize(self.count, count);
         self.lengths.resize(self.count, count);
         self.count = count;
         self.durations.fill(1.);
@@ -342,6 +357,7 @@ impl Oscillator {
             let seed = self.base_seed ^ (settings.seed as u64).wrapping_mul(0x9e3779b97f4a7c15);
             self.rng = Rng(seed.max(1));
             self.heights.forget();
+            self.tight.forget();
             self.lengths.forget();
             self.chaos.iter_mut().for_each(Chaos::restart);
         }
@@ -353,17 +369,30 @@ impl Oscillator {
         }
         let distribution = settings.distribution;
         let linked = distribution == Distribution::Henon;
+        let squeeze = self.ceiling < 1.;
         for i in 0..self.count {
             let step = self.step(distribution, i, false, false);
-            self.amplitudes[i] = self.heights.advance(
+            let size = settings.amplitude * amount;
+            self.free[i] = self.heights.advance(
                 i,
-                self.amplitudes[i],
+                self.free[i],
                 step,
-                settings.amplitude * amount,
+                size,
                 settings.walk,
                 walk::HEIGHTS,
                 settings.barrier,
             );
+            if squeeze {
+                self.squeezed[i] = self.tight.advance(
+                    i,
+                    self.squeezed[i],
+                    step,
+                    size,
+                    settings.walk,
+                    [-self.ceiling, self.ceiling],
+                    settings.barrier,
+                );
+            }
             let step = self.step(distribution, i, true, linked);
             self.durations[i] = self.lengths.advance(
                 i,
@@ -375,7 +404,33 @@ impl Oscillator {
                 settings.barrier,
             );
         }
+        self.amplitudes = self.free;
         self.normalize();
+        if squeeze {
+            let level = self.level();
+            self.amplitudes = self.squeezed;
+            self.normalize();
+            // As loud as without the squeeze, but never beyond the limits.
+            let gain = (level / self.level().max(1e-4)).min(1. / self.ceiling);
+            for height in &mut self.amplitudes {
+                *height *= gain;
+            }
+            self.normalize();
+        } else {
+            self.squeezed = self.free;
+            self.tight.follow(&self.heights);
+        }
+    }
+    /// RMS of the wave without its mean, as straight segments.
+    fn level(&self) -> f32 {
+        let power: f32 = (0..self.count)
+            .map(|i| {
+                let a = self.amplitudes[i] - self.mean;
+                let b = self.amplitudes[(i + 1) % self.count] - self.mean;
+                (a * a + a * b + b * b) / 3. * (self.edges[i + 1] - self.edges[i])
+            })
+            .sum();
+        power.max(0.).sqrt()
     }
     /// The segment that holds `phase` (0..1), usually the one it was in before.
     fn locate(edges: &[f32; MAX_POINTS + 1], n: usize, phase: f32, hint: usize) -> usize {
@@ -776,6 +831,8 @@ impl Voice {
         }
         self.advance_pitch();
         let hz = self.frequency * pitch;
+        // The softest notes keep about a third of the heights.
+        self.oscillator.ceiling = 1. - 0.7 * s.velocity_squeeze * (1. - self.velocity.min(1.));
         let mutates = wheel > 0. || s.velocity_mutation > 0.;
         let mut first = *s;
         if mutates {
@@ -1269,9 +1326,14 @@ impl Engine {
         }
         // The drone answers to the wheel of the channel it was set from.
         let wheel = self.wheels[self.drone.channel as usize].value;
+        // It wasn't played at any velocity.
+        let steady = Settings {
+            velocity_squeeze: 0.,
+            ..*s
+        };
         let drone = self
             .drone
-            .sample(self.sample_rate, s, pitch, wheel, link.as_ref());
+            .sample(self.sample_rate, &steady, pitch, wheel, link.as_ref());
         for bus in &mut bus {
             for (bus, x) in bus.iter_mut().zip(drone) {
                 *bus += x * 0.24 * 0.707;

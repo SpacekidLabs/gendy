@@ -110,23 +110,31 @@ fn playing(ui: &mut Ui, page: &Page) {
     page.knob(
         ui,
         &p.wheel_mutation,
-        (103., 579.),
-        "Wheel to mutation",
+        (77., 579.),
+        "Wheel mutation",
         MINT,
         "How far the mod wheel takes amplitude and time drift towards their maximum.",
     );
     page.knob(
         ui,
         &p.velocity_mutation,
-        (250., 579.),
-        "Velocity to mutation",
+        (192., 579.),
+        "Velocity mutation",
         MINT,
         "Harder notes walk further, soft ones less. At 0%, velocity only sets the level.",
     );
     page.knob(
         ui,
+        &p.velocity_squeeze,
+        (308., 579.),
+        "Velocity squeeze",
+        MINT,
+        "Softer notes are squeezed into a narrower band: another tone at about the same level. Full velocity never is.",
+    );
+    page.knob(
+        ui,
         &p.bend_range,
-        (397., 579.),
+        (423., 579.),
         "Bend range",
         CORAL,
         "Pitch bend range in semitones, up and down.",

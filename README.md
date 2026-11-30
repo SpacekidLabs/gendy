@@ -67,7 +67,7 @@ Eight MIDI voices plus the independent drone. GENDY responds to the mod wheel (C
 - **Smoothness** lets a point keep moving the way it went. At 0% every step is new.
 - **Range** sets how far a point may go from where its starting shape put it. At 100% it may go anywhere between the full limits; lower values keep the sound near the shape.
 - **Oscillator two** has the same two macros, and its own drift, evolution, points, roundness, drive and freeze.
-- **Playing** chooses how far the mod wheel moves the mutation, how much further hard notes walk than soft ones, and the bend range (0 to 24 semitones).
+- **Playing** chooses how far the mod wheel moves the mutation, how much further hard notes walk than soft ones, how much soft notes are squeezed (another tone at about the same level: waves with few turns get squarer and rougher, jagged ones smoother; frozen waves and the drone are left alone), and the bend range (0 to 24 semitones).
 - **Repeatability**, for both oscillators: the **Seed** of the walks, a switch that starts every note over from the shape with the same walk, and one that makes low notes change as fast as high ones.
 
 ### Presets

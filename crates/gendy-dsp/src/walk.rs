@@ -55,6 +55,10 @@ impl Track {
     pub fn forget(&mut self) {
         self.steps.fill(0.);
     }
+    /// Go on as `other` does.
+    pub fn follow(&mut self, other: &Self) {
+        *self = other.clone();
+    }
     /// Spread the starting shape over another number of points.
     pub fn resize(&mut self, from: usize, to: usize) {
         let old = self.home;
@@ -80,7 +84,8 @@ impl Track {
         let inertia = walk.inertia();
         let step = step * (1. - inertia) + self.steps[i] * inertia;
         self.steps[i] = step;
-        let [low, high] = walk.limits(self.home[i], full);
+        let home = self.home[i].clamp(full[0], full[1]);
+        let [low, high] = walk.limits(home, full);
         // The range may just have become smaller.
         let next = value.clamp(low, high) + step * size;
         if barrier == Barrier::Reflect && !(low..=high).contains(&next) {

@@ -234,6 +234,7 @@ pub(crate) mod tests {
             "drone",
             "wheel-mut",
             "vel-mut",
+            "vel-squeeze",
             "bend-range",
             "reset-shape",
         ];

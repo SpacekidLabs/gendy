@@ -182,6 +182,8 @@ pub struct GendyParams {
     pub wheel_mutation: FloatParam,
     #[id = "vel-mut"]
     pub velocity_mutation: FloatParam,
+    #[id = "vel-squeeze"]
+    pub velocity_squeeze: FloatParam,
     #[id = "bend-range"]
     pub bend_range: IntParam,
     #[id = "shape"]
@@ -280,6 +282,7 @@ impl Default for GendyParams {
             distribution: EnumParam::new("Probability", Probability::Uniform),
             wheel_mutation: percent("Mod wheel to mutation", 1.),
             velocity_mutation: percent("Velocity to mutation", 0.),
+            velocity_squeeze: percent("Velocity to squeeze", 0.),
             bend_range: IntParam::new("Bend range", 2, IntRange::Linear { min: 0, max: 24 })
                 .with_unit(" st"),
             shape: EnumParam::new("Shape", StartShape::Sine),
@@ -322,6 +325,7 @@ impl GendyParams {
             shape: self.shape.value().dsp(),
             wheel_mutation: self.wheel_mutation.smoothed.next(),
             velocity_mutation: self.velocity_mutation.smoothed.next(),
+            velocity_squeeze: self.velocity_squeeze.smoothed.next(),
             bend_range: self.bend_range.value() as f32,
         }
     }
@@ -570,7 +574,7 @@ mod tests {
             .into_iter()
             .map(|(id, _, _)| id)
             .collect();
-        for id in ["wheel-mut", "vel-mut", "bend-range"] {
+        for id in ["wheel-mut", "vel-mut", "vel-squeeze", "bend-range"] {
             assert!(ids.iter().any(|i| i == id));
         }
         assert_eq!(params.bend_range.value(), 2);
