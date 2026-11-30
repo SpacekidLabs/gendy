@@ -1,4 +1,5 @@
-use crate::{advanced::set as change, GendyParams, Limits, Probability, Shared, StartShape};
+use crate::{advanced::set as change, sound, GendyParams, Limits, Probability, Shared, StartShape};
+use gendy_dsp::{factory_preset, FACTORY_NAMES};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui::*};
 use std::{
@@ -202,150 +203,15 @@ pub(crate) fn knob<P: Param>(
         "{hint}\nDrag or scroll to adjust · Shift for precision · Double-click to reset"
     ));
 }
-const PRESETS: [&str; 11] = [
-    "01   First light",
-    "02   Glass garden",
-    "03   Fault lines",
-    "04   Slow weather",
-    "05   Copper wire",
-    "06   Coupled Reeds",
-    "07   Stochastic Brass",
-    "08   Chaotic Metallic",
-    "09   Organic Drift",
-    "10   Broken Digital",
-    "11   Living Oscillators",
-];
-type Sound = (f32, f32, f32, i32, f32, f32, f32, f32, Probability);
-fn preset_values(index: usize) -> Sound {
-    if index >= 5 {
-        let s = gendy_dsp::experimental_preset(index - 5);
-        return (
-            s.amplitude,
-            s.time,
-            s.rate,
-            s.points as i32,
-            s.curve,
-            s.tone,
-            s.attack,
-            s.release,
-            Probability::from_dsp(s.distribution),
-        );
-    }
-    match index {
-        1 => (
-            0.14,
-            0.12,
-            0.22,
-            16,
-            0.85,
-            10500.,
-            0.008,
-            1.8,
-            Probability::Gaussian,
-        ),
-        2 => (
-            0.88,
-            0.76,
-            0.82,
-            7,
-            0.08,
-            4200.,
-            0.004,
-            0.35,
-            Probability::Cauchy,
-        ),
-        3 => (
-            0.32,
-            0.4,
-            0.12,
-            18,
-            0.92,
-            2400.,
-            1.2,
-            3.8,
-            Probability::Gaussian,
-        ),
-        4 => (
-            0.52,
-            0.28,
-            0.54,
-            5,
-            0.2,
-            8200.,
-            0.006,
-            0.65,
-            Probability::Uniform,
-        ),
-        _ => (
-            0.24,
-            0.18,
-            0.35,
-            12,
-            0.55,
-            6500.,
-            0.025,
-            0.8,
-            Probability::Uniform,
-        ),
-    }
+fn preset_name(index: usize) -> String {
+    format!("{:02}   {}", index + 1, FACTORY_NAMES[index])
 }
 fn matching_preset(p: &GendyParams) -> Option<usize> {
-    if p.synthesis.enabled.value() {
-        return None;
-    }
-    (0..PRESETS.len()).find(|&i| {
-        if p.freeze.value()
-            || p.barriers.value() != Limits::Reflect
-            || p.shape.value() != StartShape::Sine
-            || p.dual.enabled.value() != (i >= 5)
-        {
-            return false;
-        }
-        if i >= 5 && !p.dual.matches(&gendy_dsp::experimental_preset(i - 5).dual) {
-            return false;
-        }
-        let (a, t, r, n, c, tone, attack, release, dist) = preset_values(i);
-        let expected = [a, t, r, c, tone, attack, release, 0.7];
-        let actual = [
-            p.amplitude.value(),
-            p.time.value(),
-            p.rate.value(),
-            p.curve.value(),
-            p.tone.value(),
-            p.attack.value(),
-            p.release.value(),
-            p.width.value(),
-        ];
-        n == p.points.value()
-            && dist == p.distribution.value()
-            && expected
-                .iter()
-                .zip(actual)
-                .all(|(x, y)| (x - y).abs() < 0.00001 * x.abs().max(1.))
-    })
+    (0..FACTORY_NAMES.len()).find(|&i| sound::matches(&p.sound(&factory_preset(i))))
 }
 fn preset(index: usize, p: &GendyParams, setter: &ParamSetter, shared: &Shared) {
-    let (a, t, r, n, c, tone, attack, release, dist) = preset_values(index);
-    change(setter, &p.amplitude, a);
-    change(setter, &p.time, t);
-    change(setter, &p.rate, r);
-    change(setter, &p.points, n);
-    change(setter, &p.curve, c);
-    change(setter, &p.tone, tone);
-    change(setter, &p.attack, attack);
-    change(setter, &p.release, release);
-    change(setter, &p.distribution, dist);
-    change(setter, &p.barriers, Limits::Reflect);
-    change(setter, &p.shape, StartShape::Sine);
+    sound::apply(setter, &p.sound(&factory_preset(index)));
     shared.restart.store(true, Ordering::Relaxed);
-    change(setter, &p.freeze, false);
-    change(setter, &p.width, 0.7);
-    p.synthesis.reset(setter);
-    p.dual.reset(setter);
-    if index >= 5 {
-        p.dual
-            .apply(setter, &gendy_dsp::experimental_preset(index - 5).dual);
-    }
 }
 pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
     create_egui_editor(
@@ -411,30 +277,30 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
             mono(ui,pt(255.,46.),"DYNAMIC STOCHASTIC SYNTHESIS",8.,INK);
             let selected = matching_preset(&p);
             if tinted_button(ui,rect(455.,28.,30.,32.),"◀",BG).on_hover_text("Previous factory preset").clicked() {
-                preset(selected.map(|i| (i + PRESETS.len() - 1) % PRESETS.len()).unwrap_or(0),&p,setter,&shared);
+                preset(selected.map(|i| (i + FACTORY_NAMES.len() - 1) % FACTORY_NAMES.len()).unwrap_or(0),&p,setter,&shared);
             }
             ui.scope_builder(UiBuilder::new().max_rect(rect(493.,28.,188.,32.)), |ui| {
                 ComboBox::from_id_salt("presets").width(188.).height(320.)
-                    .selected_text(RichText::new(selected.map(|i| PRESETS[i]).unwrap_or("Custom waveform")).strong())
+                    .selected_text(RichText::new(selected.map(preset_name).unwrap_or("Custom waveform".into())).strong())
                     .show_ui(ui, |ui| {
-                        for (i, name) in PRESETS.iter().enumerate() {
-                            if ui.selectable_label(selected == Some(i), *name).clicked() { preset(i, &p, setter, &shared); }
+                        for i in 0..FACTORY_NAMES.len() {
+                            if ui.selectable_label(selected == Some(i), preset_name(i)).clicked() { preset(i, &p, setter, &shared); }
                         }
                     });
             });
             if tinted_button(ui,rect(689.,28.,30.,32.),"▶",BG).on_hover_text("Next factory preset").clicked() {
-                preset(selected.map(|i| (i + 1) % PRESETS.len()).unwrap_or(0),&p,setter,&shared);
+                preset(selected.map(|i| (i + 1) % FACTORY_NAMES.len()).unwrap_or(0),&p,setter,&shared);
             }
             if tinted_button(ui,rect(733.,28.,74.,32.),"FREEZE",if p.freeze.value() { MINT } else { PINK })
                 .on_hover_text("Hold the waveform's current shape. Notes and envelopes keep playing.").clicked() {
                 change(setter,&p.freeze,!p.freeze.value());
             }
             tinted_button(ui,rect(941.,28.,32.,32.),"?",BG).on_hover_text(
-                "GENDY · A living waveform\nPlay MIDI, or press Drone: it holds the last note you played.\nDrag the mutation field to change time and amplitude drift.\nDrag or scroll knobs; Shift gives fine control. Double-click resets.\nAdvanced and Dual open the extended synthesis controls.");
+                "GENDY · A living waveform\nPlay MIDI, or press Drone: it holds the last note you played.\nDrag the mutation field to change time and amplitude drift.\nDrag or scroll knobs; Shift gives fine control. Double-click resets.\nAdvanced and Interact open the extended synthesis controls.");
 
-            if button(ui,rect(20.,88.,98.,34.),"PLAY",!view.advanced && !view.dual).clicked() { view.advanced=false; view.dual=false; }
-            if button(ui,rect(126.,88.,108.,34.),"ADVANCED",view.advanced).clicked() { view.advanced=true; view.dual=false; }
-            if button(ui,rect(242.,88.,94.,34.),"DUAL",view.dual).clicked() { view.dual=true; view.advanced=false; }
+            if button(ui,rect(20.,88.,98.,34.),"PLAY",!view.advanced && !view.interact).clicked() { view.advanced=false; view.interact=false; }
+            if button(ui,rect(126.,88.,108.,34.),"ADVANCED",view.advanced).clicked() { view.advanced=true; view.interact=false; }
+            if button(ui,rect(242.,88.,94.,34.),"INTERACT",view.interact).clicked() { view.interact=true; view.advanced=false; }
             dotted_divider(ui,pt(355.,0.).x,pt(0.,88.).y,pt(0.,122.).y);
             for (i,(label,limits,hint)) in [
                 ("REFLECT",Limits::Reflect,"A walk that steps beyond its limit bounces back."),
@@ -454,7 +320,7 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
                 ui.painter().circle_filled(pt(926.+i as f32*12.,105.),if i==0 {4.} else {2.6},if connected || i>0 {MINT} else {INK});
                 ui.painter().circle_stroke(pt(926.+i as f32*12.,105.),if i==0 {4.} else {2.6},Stroke::new(0.8,INK));
             }
-            if view.dual || view.advanced {
+            if view.interact || view.advanced {
                 ui.scope_builder(UiBuilder::new().max_rect(rect(24.,132.,952.,424.)), |ui| { view.show(ui, &p, setter); });
             } else {
                 // The graph remains a live snapshot of the oscillator, not a decorative waveform.

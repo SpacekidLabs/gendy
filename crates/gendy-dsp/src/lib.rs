@@ -4,14 +4,13 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 pub mod analysis;
 mod bandlimit;
 mod chaos;
-mod dual;
+mod interact;
+mod presets;
 use bandlimit::{Corners, Decimator, OVERSAMPLING};
 use chaos::Chaos;
-pub use dual::{
-    experimental_preset, Direction, DualSettings, Interaction, SecondOscillator,
-    EXPERIMENTAL_PRESET_NAMES,
-};
-use dual::{DualVoice, SharedDrive};
+pub use interact::{InteractSettings, Interaction, SecondOscillator};
+use interact::{Link, SecondVoice};
+pub use presets::{factory_preset, FACTORY_NAMES};
 #[cfg(test)]
 mod advanced_tests;
 #[cfg(test)]
@@ -25,7 +24,7 @@ mod click_tests;
 #[cfg(test)]
 mod controller_tests;
 #[cfg(test)]
-mod dual_tests;
+mod interact_tests;
 mod shape;
 #[cfg(test)]
 mod shape_tests;
@@ -91,7 +90,7 @@ impl Barrier {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
-    pub dual: DualSettings,
+    pub interact: InteractSettings,
     pub synthesis: SynthesisSettings,
     pub amplitude: f32,
     pub time: f32,
@@ -119,7 +118,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            dual: DualSettings::default(),
+            interact: InteractSettings::default(),
             synthesis: SynthesisSettings::default(),
             amplitude: 0.24,
             time: 0.18,
@@ -189,7 +188,6 @@ pub struct Oscillator {
     /// Amplitude and time.
     chaos: [Chaos; 2],
     count: usize,
-    evolution_index: u64,
     mean: f32,
     old_mean: f32,
     /// Read position minus carrier phase (0 unless another oscillator modulates it).
@@ -231,7 +229,6 @@ impl Oscillator {
             time_steps: [0.; MAX_POINTS],
             chaos: [Chaos::new(), Chaos::new()],
             count: 12,
-            evolution_index: 0,
             mean: 0.,
             old_mean: 0.,
             displacement: 0.,
@@ -300,31 +297,20 @@ impl Oscillator {
         self.time_steps.fill(0.);
         self.chaos.iter_mut().for_each(Chaos::restart);
         self.phase = 0.;
-        self.evolution_index = 0;
         self.initialize(count, shape, seed);
         self.segments = [0; 2];
     }
-    fn step(
-        &mut self,
-        distribution: Distribution,
-        point: usize,
-        time: bool,
-        linked: bool,
-        drive: Option<&SharedDrive>,
-    ) -> f32 {
-        let independent = if !distribution.chaotic() {
+    fn step(&mut self, distribution: Distribution, point: usize, time: bool, linked: bool) -> f32 {
+        if !distribution.chaotic() {
             self.rng.step(distribution)
         } else if time && linked {
             // A Hénon point has two coordinates: one moves its height, the other its time.
             self.chaos[0].previous(point)
         } else {
             self.chaos[usize::from(time)].step(distribution, point, &mut self.rng)
-        };
-        drive.map_or(independent, |d| {
-            d.combine(independent, self.evolution_index, point, time)
-        })
+        }
     }
-    fn evolve(&mut self, settings: &Settings, frequency: f32, drive: Option<&SharedDrive>) {
+    fn evolve(&mut self, settings: &Settings, frequency: f32) {
         self.old = self.amplitudes;
         self.old_edges = self.edges;
         self.old_mean = self.mean;
@@ -349,7 +335,6 @@ impl Oscillator {
             let advanced = &settings.synthesis;
             if self.seed_setting != advanced.seed {
                 self.seed_setting = advanced.seed;
-                self.evolution_index = 0;
                 let seed = self.base_seed ^ (advanced.seed as u64).wrapping_mul(0x9e3779b97f4a7c15);
                 self.rng = Rng(seed.max(1));
                 self.evolution_rng = Rng((seed ^ 0xA71391F281CA39).max(1));
@@ -372,8 +357,8 @@ impl Oscillator {
             let low = advanced.duration_min.clamp(0.05, 1.);
             let high = advanced.duration_max.clamp(1.01, 4.);
             for i in 0..self.count {
-                let a = self.step(ad, i, false, false, drive);
-                let t = self.step(td, i, true, linked, drive);
+                let a = self.step(ad, i, false, false);
+                let t = self.step(td, i, true, linked);
                 let t = t * (1. - advanced.coupling.abs()) + a * advanced.coupling;
                 let ai = advanced.amplitude_inertia.clamp(0., 0.98);
                 let ti = advanced.time_inertia.clamp(0., 0.98);
@@ -409,7 +394,7 @@ impl Oscillator {
             for i in 0..self.count {
                 self.amplitudes[i] = settings.barrier.bound(
                     self.amplitudes[i]
-                        + self.step(settings.distribution, i, false, false, drive)
+                        + self.step(settings.distribution, i, false, false)
                             * settings.amplitude
                             * amount,
                     -1.,
@@ -417,7 +402,7 @@ impl Oscillator {
                 );
                 self.durations[i] = settings.barrier.bound(
                     self.durations[i]
-                        + self.step(settings.distribution, i, true, linked, drive)
+                        + self.step(settings.distribution, i, true, linked)
                             * settings.time
                             * amount
                             * 2.,
@@ -427,7 +412,6 @@ impl Oscillator {
             }
         }
         self.normalize();
-        self.evolution_index = self.evolution_index.wrapping_add(1);
     }
     /// The segment that holds `phase` (0..1), usually the one it was in before.
     fn locate(edges: &[f32; MAX_POINTS + 1], n: usize, phase: f32, hint: usize) -> usize {
@@ -529,7 +513,6 @@ impl Oscillator {
         sr: f32,
         settings: &Settings,
         shift: Displacement,
-        drive: Option<&SharedDrive>,
     ) -> OscSample {
         let curve = settings.curve;
         let dt = (frequency / sr).clamp(0., 0.45);
@@ -555,7 +538,7 @@ impl Oscillator {
             if count != self.count {
                 self.resize(count, curve);
             }
-            self.evolve(settings, frequency, drive);
+            self.evolve(settings, frequency);
             let (c, d) = self.shapes(position, curve);
             // The morph changes direction here, also where no breakpoint is crossed.
             self.corners
@@ -607,14 +590,8 @@ impl Oscillator {
         }
     }
     pub fn sample(&mut self, frequency: f32, sample_rate: f32, settings: &Settings) -> f32 {
-        self.tick(
-            frequency,
-            sample_rate,
-            settings,
-            Displacement::default(),
-            None,
-        )
-        .audio
+        self.tick(frequency, sample_rate, settings, Displacement::default())
+            .audio
     }
     pub fn count(&self) -> usize {
         self.count
@@ -638,8 +615,7 @@ struct Voice {
     fade: f32,
     fading: bool,
     oscillator: Oscillator,
-    dual: DualVoice,
-    was_dual: bool,
+    second: SecondVoice,
     note: u8,
     channel: u8,
     velocity: f32,
@@ -665,8 +641,7 @@ impl Voice {
             fade: 1.,
             fading: false,
             oscillator: Oscillator::new(seed),
-            dual: DualVoice::new(seed),
-            was_dual: false,
+            second: SecondVoice::new(seed),
             note: 60,
             channel: 0,
             velocity: 0.,
@@ -707,7 +682,7 @@ impl Voice {
     /// Start over from a shape: within a cycle if the voice sounds, else at once.
     fn restart_shape(&mut self, shape: Shape, points: usize, seed: u64) {
         let seeds = [seed, seed ^ 0x71D629A38BEF405D];
-        for (oscillator, seed) in [&mut self.oscillator, &mut self.dual.oscillator]
+        for (oscillator, seed) in [&mut self.oscillator, &mut self.second.oscillator]
             .into_iter()
             .zip(seeds)
         {
@@ -781,7 +756,14 @@ impl Voice {
         }
     }
     /// One output sample, as oversampled steps.
-    fn sample(&mut self, sr: f32, s: &Settings, pitch: f32, wheel: f32) -> [f32; OVERSAMPLING] {
+    fn sample(
+        &mut self,
+        sr: f32,
+        s: &Settings,
+        pitch: f32,
+        wheel: f32,
+        link: Option<&Link>,
+    ) -> [f32; OVERSAMPLING] {
         let mut out = [0.; OVERSAMPLING];
         if !self.active {
             return out;
@@ -799,23 +781,22 @@ impl Voice {
                 .restart(s.synthesis.seed, self.note, s.points, s.shape, self.restart);
             self.oscillator.seed_setting = s.synthesis.seed;
         }
-        if s.dual.enabled {
-            if !self.was_dual || (self.new_onset && !self.restart) {
-                self.dual.clear_filters();
+        if link.is_some() {
+            if self.new_onset && !self.restart {
+                self.second.clear();
             }
-            let second = &s.dual.second;
+            let second = &s.interact.second;
             if self.new_onset && second.synthesis.enabled && second.synthesis.retrigger {
-                self.dual.oscillator.restart(
+                self.second.oscillator.restart(
                     second.synthesis.seed,
                     self.note,
                     second.points,
                     s.shape,
                     self.restart,
                 );
-                self.dual.oscillator.seed_setting = second.synthesis.seed;
+                self.second.oscillator.seed_setting = second.synthesis.seed;
             }
         }
-        self.was_dual = s.dual.enabled;
         self.restart = false;
         self.new_onset = false;
         if self.held || self.sustained {
@@ -831,26 +812,24 @@ impl Voice {
         self.advance_pitch();
         let hz = self.frequency * pitch;
         let mutates = wheel > 0. || s.velocity_mutation > 0.;
-        if s.dual.enabled {
-            let mut first = *s;
+        let mut first = *s;
+        if mutates {
+            self.mutate(&mut first, wheel);
+        }
+        if let Some(link) = link {
             let mut second = *s;
-            s.dual.second.apply(&mut second);
-            first.freeze |= s.dual.freeze1;
+            s.interact.second.apply(&mut second);
             if mutates {
-                self.mutate(&mut first, wheel);
                 self.mutate(&mut second, wheel);
             }
             out = self
-                .dual
-                .sample(&mut self.oscillator, hz, sr, &first, &second);
+                .second
+                .sample(&mut self.oscillator, hz, sr, &first, &second, link);
         } else {
+            self.second.clear();
             let sr = sr * OVERSAMPLING as f32;
-            let mut local = *s;
-            if mutates {
-                self.mutate(&mut local, wheel);
-            }
             for x in &mut out {
-                *x = self.oscillator.sample(hz, sr, &local);
+                *x = self.oscillator.sample(hz, sr, &first);
             }
         }
         let gain = self.envelope * self.level * self.fade;
@@ -1293,6 +1272,7 @@ impl Engine {
                 1. - (-TAU * s.tone.clamp(80., self.sample_rate * 0.45) / self.sample_rate).exp();
         }
         let pitch = 2f32.powf(s.transpose / 12.);
+        let link = Link::new(&s.interact, self.sample_rate);
         let mut bus = [[0.; OVERSAMPLING]; 2];
         let slide = 1. / (DECLICK * self.sample_rate);
         for wheel in &mut self.wheels {
@@ -1311,6 +1291,7 @@ impl Engine {
                 s,
                 pitch * self.bends[channel].ratio,
                 self.wheels[channel].value,
+                link.as_ref(),
             );
             v.place += (v.pan - v.place) * slide;
             let pan = (0.5 + (v.place - 0.5) * s.width) * FRAC_PI_2;
@@ -1323,7 +1304,9 @@ impl Engine {
         }
         // The drone answers to the wheel of the channel it was set from.
         let wheel = self.wheels[self.drone.channel as usize].value;
-        let drone = self.drone.sample(self.sample_rate, s, pitch, wheel);
+        let drone = self
+            .drone
+            .sample(self.sample_rate, s, pitch, wheel, link.as_ref());
         for bus in &mut bus {
             for (bus, x) in bus.iter_mut().zip(drone) {
                 *bus += x * 0.24 * 0.707;

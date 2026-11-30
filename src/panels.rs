@@ -1,8 +1,8 @@
 //! Secondary pages share the Play view's controls and visual language.
 use crate::{
     advanced::{set, SynthesisParams},
-    dual::{Mode, Routing},
     editor::{button, card, knob, mono, text, CORAL, INK, MINT, MUTED},
+    interact::Mode,
     GendyParams, Probability,
 };
 use nih_plug::prelude::*;
@@ -11,11 +11,10 @@ use nih_plug_egui::egui::*;
 #[derive(Default)]
 pub struct EditorView {
     pub advanced: bool,
-    pub dual: bool,
+    pub interact: bool,
     pub resetting: bool,
     section: usize,
     stochastic_page: [usize; 2],
-    dual_page: usize,
 }
 fn rect(origin: Pos2, x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(origin + vec2(x, y), vec2(w, h))
@@ -148,15 +147,8 @@ impl EditorView {
     pub fn show(&mut self, ui: &mut Ui, p: &GendyParams, setter: &ParamSetter) {
         let o = ui.max_rect().min;
         let width = ui.max_rect().width();
-        if self.dual {
-            tabs(
-                ui,
-                o,
-                &mut self.dual_page,
-                &[("CROSS-MODULATION", 166.), ("OSCILLATORS", 132.)],
-            );
-            switch(ui,rect(o,width-166.,0.,166.,26.),setter,&p.dual.enabled,"DUAL OSCILLATORS","Enable both oscillators and the cross-modulation path. Off preserves the original engine.");
-            self.dual_page(ui, p, setter, o, width);
+        if self.interact {
+            interact(ui, p, setter, o, width);
         } else {
             tabs(
                 ui,
@@ -176,7 +168,7 @@ impl EditorView {
             let s = if index == 0 {
                 &p.synthesis
             } else {
-                &p.dual.second_synthesis
+                &p.interact.synthesis
             };
             ui.push_id(index, |ui| {
                 stochastic(
@@ -186,346 +178,60 @@ impl EditorView {
                     o,
                     width,
                     &mut self.stochastic_page[index],
-                    index == 1 && !p.dual.enabled.value(),
+                    index == 1 && p.interact.amount.value() == 0.,
                 )
             });
         }
     }
-    fn dual_page(&self, ui: &mut Ui, p: &GendyParams, setter: &ParamSetter, o: Pos2, w: f32) {
-        let d = &p.dual;
-        mono(
+}
+/// The amount and mode of the second oscillator, and its own walk.
+fn interact(ui: &mut Ui, p: &GendyParams, setter: &ParamSetter, o: Pos2, w: f32) {
+    let d = &p.interact;
+    let a = rect(o, 0., 76., w, 164.);
+    let b = rect(o, 0., 252., w, 164.);
+    surface(ui, a, "interact", "01 / INTERACT", |ui, r| {
+        choices(
             ui,
-            o + vec2(2., 44.),
-            if self.dual_page == 0 {
-                "TWO LIVING WAVEFORMS / ONE-WAY INTERACTION"
-            } else {
-                "INDEPENDENT VOICES / SHARED MICROTUNING & GLIDE"
-            },
-            10.,
+            rect(r.min, 330., 66., 430., 34.),
+            setter,
+            &d.mode,
+            &[
+                (Mode::Fm, "FM"),
+                (Mode::Pm, "PM"),
+                (Mode::PhaseDistortion, "PHASE DISTORTION"),
+            ],
+        );
+        dial(ui,r,setter,&d.amount,0,3,"Interact",MINT,"How much a second oscillator bends this one, from a hint to extreme. At 0% it doesn't run.");
+        text(
+            ui,
+            r.min + vec2(332., 116.),
+            "Depth, speed, pitch and level of the second oscillator follow the amount.",
+            11.,
             MUTED,
         );
-        if chip(ui, rect(o, w - 104., 36., 104., 26.), "RESET DUAL", false) {
-            d.reset(setter);
-        }
-        let a = rect(o, 0., 76., w, 164.);
-        let b = rect(o, 0., 252., w, 164.);
-        if self.dual_page == 0 {
-            surface(ui, a, "modulation", "01 / CROSS-MODULATION", |ui, r| {
-                choices(
-                    ui,
-                    rect(r.min, w - 355., 10., 337., 25.),
-                    setter,
-                    &d.mode,
-                    &[
-                        (Mode::Fm, "FM"),
-                        (Mode::Pm, "PM"),
-                        (Mode::PhaseDistortion, "PHASE DISTORTION"),
-                    ],
-                );
-                dial(ui,r,setter,&d.depth,0,4,"Depth",MINT,"FM: frequency deviation. PM: phase offset. Phase distortion: smooth phase warping.");
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.bandwidth,
-                    1,
-                    4,
-                    "Bandwidth",
-                    MINT,
-                    "Smoothed modulation low-pass, logarithmic from 0.1 Hz to 18 kHz.",
-                );
-                dial(ui,r,setter,&d.correlation_amplitude,2,4,"Amplitude link",CORAL,"Share stochastic amplitude drives: 0% independent, 100% common driving values.");
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.correlation_time,
-                    3,
-                    4,
-                    "Time link",
-                    CORAL,
-                    "Share stochastic duration drives without blending audio.",
-                );
-            });
-            surface(ui, b, "routing", "02 / ROUTING & MIX", |ui, r| {
-                let route = rect(r.min, 18., 54., 260., 30.);
-                choices(
-                    ui,
-                    route,
-                    setter,
-                    &d.direction,
-                    &[(Routing::OneToTwo, "1 > 2"), (Routing::TwoToOne, "2 > 1")],
-                );
-                let label = if d.direction.value() == Routing::TwoToOne {
-                    "OSC 2  →  FILTER  →  OSC 1"
-                } else {
-                    "OSC 1  →  FILTER  →  OSC 2"
-                };
-                mono(ui, r.min + vec2(24., 103.), label, 10., MINT);
-                text(
-                    ui,
-                    r.min + vec2(24., 124.),
-                    "Mixer levels leave modulation active.",
-                    11.,
-                    MUTED,
-                );
-                let bank = rect(r.min, 300., 0., w - 300., 164.);
-                dial(
-                    ui,
-                    bank,
-                    setter,
-                    &d.mix,
-                    0,
-                    4,
-                    "Osc 2 mix",
-                    MINT,
-                    "0% hears oscillator 1 only. 100% hears oscillator 2 only.",
-                );
-                dial(
-                    ui,
-                    bank,
-                    setter,
-                    &d.ratio2,
-                    1,
-                    4,
-                    "Ratio 2",
-                    MINT,
-                    "Oscillator 2 frequency relative to the tuned note.",
-                );
-                dial(
-                    ui,
-                    bank,
-                    setter,
-                    &d.level1,
-                    2,
-                    4,
-                    "Level 1",
-                    CORAL,
-                    "Audible oscillator 1 level; does not mute its modulation.",
-                );
-                dial(
-                    ui,
-                    bank,
-                    setter,
-                    &d.level2,
-                    3,
-                    4,
-                    "Level 2",
-                    CORAL,
-                    "Audible oscillator 2 level; does not mute its modulation.",
-                );
-            });
-        } else {
-            surface(ui, a, "osc1", "01 / OSCILLATOR ONE", |ui, r| {
-                probability(
-                    ui,
-                    rect(r.min, 280., 10., 330., 25.),
-                    setter,
-                    &p.distribution,
-                );
-                switch(
-                    ui,
-                    rect(r.min, w - 122., 10., 104., 25.),
-                    setter,
-                    &d.freeze1,
-                    "FREEZE 1",
-                    "Hold oscillator 1's current shape.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.ratio1,
-                    0,
-                    8,
-                    "Ratio",
-                    MINT,
-                    "Frequency relative to the microtuned note.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.fine1,
-                    1,
-                    8,
-                    "Fine tune",
-                    MINT,
-                    "Cents offset after microtuning and glide.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.level1,
-                    2,
-                    8,
-                    "Level",
-                    MINT,
-                    "Audible level only.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &p.amplitude,
-                    3,
-                    8,
-                    "Amplitude",
-                    MINT,
-                    "Amplitude random-walk amount.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &p.time,
-                    4,
-                    8,
-                    "Time",
-                    MINT,
-                    "Segment duration random-walk amount.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &p.rate,
-                    5,
-                    8,
-                    "Evolution",
-                    MINT,
-                    "Random-walk strength per cycle.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &p.points,
-                    6,
-                    8,
-                    "Points",
-                    MINT,
-                    "Number of breakpoints.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &p.curve,
-                    7,
-                    8,
-                    "Roundness",
-                    MINT,
-                    "Interpolation between breakpoints.",
-                );
-            });
-            surface(ui, b, "osc2", "02 / OSCILLATOR TWO", |ui, r| {
-                probability(
-                    ui,
-                    rect(r.min, 280., 10., 330., 25.),
-                    setter,
-                    &d.distribution2,
-                );
-                switch(
-                    ui,
-                    rect(r.min, w - 122., 10., 104., 25.),
-                    setter,
-                    &d.freeze2,
-                    "FREEZE 2",
-                    "Hold oscillator 2's current shape.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.ratio2,
-                    0,
-                    8,
-                    "Ratio",
-                    CORAL,
-                    "Frequency relative to the microtuned note.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.fine2,
-                    1,
-                    8,
-                    "Fine tune",
-                    CORAL,
-                    "Cents offset after microtuning and glide.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.level2,
-                    2,
-                    8,
-                    "Level",
-                    CORAL,
-                    "Audible level only; zero still allows modulation.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.amplitude2,
-                    3,
-                    8,
-                    "Amplitude",
-                    CORAL,
-                    "Independent amplitude random-walk amount.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.time2,
-                    4,
-                    8,
-                    "Time",
-                    CORAL,
-                    "Independent duration random-walk amount.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.rate2,
-                    5,
-                    8,
-                    "Evolution",
-                    CORAL,
-                    "Independent random-walk strength.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.points2,
-                    6,
-                    8,
-                    "Points",
-                    CORAL,
-                    "Independent breakpoint count.",
-                );
-                dial(
-                    ui,
-                    r,
-                    setter,
-                    &d.curve2,
-                    7,
-                    8,
-                    "Roundness",
-                    CORAL,
-                    "Independent interpolation.",
-                );
-            });
-        }
-    }
+    });
+    surface(ui, b, "osc2", "02 / OSCILLATOR TWO", |ui, r| {
+        probability(
+            ui,
+            rect(r.min, 280., 10., 400., 25.),
+            setter,
+            &d.distribution,
+        );
+        switch(
+            ui,
+            rect(r.min, w - 122., 10., 104., 25.),
+            setter,
+            &d.freeze,
+            "FREEZE 2",
+            "Hold oscillator 2's current shape.",
+        );
+        let hint = "Oscillator 2 evolves on its own.";
+        dial(ui, r, setter, &d.amplitude, 0, 5, "Amplitude", CORAL, hint);
+        dial(ui, r, setter, &d.time, 1, 5, "Time", CORAL, hint);
+        dial(ui, r, setter, &d.rate, 2, 5, "Evolution", CORAL, hint);
+        dial(ui, r, setter, &d.points, 3, 5, "Points", CORAL, hint);
+        dial(ui, r, setter, &d.curve, 4, 5, "Roundness", CORAL, hint);
+    });
 }
 fn stochastic(
     ui: &mut Ui,
@@ -534,7 +240,7 @@ fn stochastic(
     o: Pos2,
     w: f32,
     page: &mut usize,
-    dual_off: bool,
+    interact_off: bool,
 ) {
     tabs(
         ui,
@@ -558,8 +264,8 @@ fn stochastic(
         "SEPARATE PROBABILITY",
         "Use separate amplitude/time distributions instead of the oscillator's main Probability.",
     );
-    if dual_off {
-        mono(ui, o + vec2(690., 44.), "DUAL IS OFF", 9., CORAL);
+    if interact_off {
+        mono(ui, o + vec2(690., 44.), "INTERACT IS AT 0", 9., CORAL);
     }
     if chip(ui, rect(o, w - 80., 36., 80., 26.), "RESET", false) {
         p.reset(setter);

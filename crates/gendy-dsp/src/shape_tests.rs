@@ -203,7 +203,7 @@ fn random_shapes_are_new_at_every_reset_and_shared_by_the_voices() {
     e.restart_shapes(Shape::Random, 12);
     let first = e.voices[0].oscillator.amplitudes;
     assert_eq!(first, e.voices[7].oscillator.amplitudes);
-    assert_ne!(first, e.voices[0].dual.oscillator.amplitudes);
+    assert_ne!(first, e.voices[0].second.oscillator.amplitudes);
     e.restart_shapes(Shape::Random, 12);
     assert_ne!(first, e.voices[0].oscillator.amplitudes);
 }

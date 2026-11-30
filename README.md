@@ -35,7 +35,7 @@ It installs these two plugins and nothing else:
 2. Pick a factory preset with the ◀ ▶ buttons at the top. Try **Glass garden**, **Slow weather** and **Copper wire**; numbers 06–11 use two oscillators.
 3. Drag in the **Mutation field**. Right makes the timing of the points drift more, up makes their height drift more. Start near the lower left and move slowly toward the upper right.
 4. Turn **Evolution** to set how far the waveform walks each cycle. **FREEZE** holds the shape you have now.
-5. Press **DUAL** for the second oscillator, then **DUAL OSCILLATORS** to turn it on.
+5. Press **INTERACT** and turn up its amount for the second oscillator.
 
 Drag knobs vertically or horizontally, or scroll over them. Shift gives fine control and double-click resets. Every sound control is automatable and saved with your session.
 
@@ -72,18 +72,15 @@ Loading a preset keeps your output level, transpose, drone, Mono, Glide, MTS-ESP
 
 **Glide** runs from Off to 2000 ms and is linear in pitch, also between microtonal notes. The first note after silence starts at its own pitch. Glide also applies to drone pitch changes in Mono mode; Poly has no portamento.
 
-### Dual
+### Interact
 
-**Dual** adds a second GENDY oscillator with its own ratio, fine tune, level, points, drift, evolution, interpolation, probability and freeze. It starts off, and the original sound is unchanged until you enable it. Both oscillators follow the same note, glide and bend.
+A second GENDY oscillator modulates the first one, by **FM**, **PM** or **phase distortion**. One amount sets how deep and fast the modulation is, how much of the second oscillator you hear, and its pitch: a slightly detuned unison at first, further away past the middle (except in PM). At 0% the second oscillator doesn't run. Both follow the same note, glide and bend.
 
-- Choose FM, PM or phase distortion, the direction (1 > 2 or 2 > 1) and **Depth**. Routing is one-way, with no feedback.
-- Set **Osc 2 mix** to 0% with 2 > 1 routing to hear oscillator 1 while oscillator 2 only modulates it. Levels affect the output mix, not the modulation.
-- **Bandwidth** (0.1 Hz–18 kHz) low-passes the modulation. Narrow settings suppress rapid modulation; they don't turn the modulator into an LFO.
-- **Amplitude link** and **Time link** make the two random walks share their steps. 0% is independent, 100% uses the same sequence. The two waveforms can still differ when their settings do.
+The second oscillator's own walk (drift, evolution, points, roundness, drive, freeze) is on the same page, and its stochastic controls are in **ADVANCED**.
 
 ### Stochastic synthesis
 
-In **ADVANCED**, bypassed at first: separate amplitude and time distributions, step sizes, reflecting limits, bias, inertia, coupling, sine attraction, mutation probability, freezes, pitch-independent evolution and seed. Dual has the full set for each oscillator.
+In **ADVANCED**, bypassed at first: separate amplitude and time distributions, step sizes, reflecting limits, bias, inertia, coupling, sine attraction, mutation probability, freezes, pitch-independent evolution and seed. Each oscillator has the full set.
 
 ### Tuning in detail
 
@@ -95,7 +92,7 @@ Each oscillator keeps a list of amplitudes and positive segment durations, and b
 
 This is a **musically tuned variant**, not a bit-exact GENDY1: cycle length is pitch-normalized, the waveform morphs between generations, and roundness is adjustable.
 
-The oscillators run at 4× the sample rate with band-limited corners (polyBLAMP), and one 128-tap filter brings the sum of all voices down (16 samples of delay). Dual's modulation can still alias at extreme depths on high notes. FM is linear and stays at positive frequencies, PM displaces phase reads without changing the carrier clock, and phase distortion is a continuous, monotonic warp.
+The oscillators run at 4× the sample rate with band-limited corners (polyBLAMP), and one 128-tap filter brings the sum of all voices down (16 samples of delay). Interact's modulation can still alias at extreme depths on high notes. FM is linear and stays at positive frequencies, PM displaces phase reads without changing the carrier clock, and phase distortion is a continuous, monotonic warp.
 
 The audio thread uses fixed voice arrays, takes no locks and allocates nothing. A fixed seed makes offline rendering reproducible. Waveform history isn't saved, so a recalled session starts with a fresh history.
 
@@ -120,7 +117,8 @@ The **standalone app** isn't in the release. `cargo run --release --bin gendy1 -
 
 - `src/lib.rs`: plugin exports, host parameters, MIDI and automation
 - `src/editor.rs`, `src/panels.rs`: the egui interface and factory presets
-- `src/advanced.rs`, `src/dual.rs`: optional parameters
+- `src/advanced.rs`, `src/interact.rs`: the optional parameters
+- `src/sound.rs`: which parameters make up a sound
 - `src/tuning.rs`: thread-exclusive MTS-ESP client wrapper
 - `crates/gendy-dsp`: dependency-free engine, tests and the demo renderer
 - `tests/mts_runtime_fixture.cpp`: isolated MTS runtime for the integration test

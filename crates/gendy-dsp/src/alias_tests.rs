@@ -40,22 +40,33 @@ fn high_notes_stay_on_their_harmonics() {
 
 #[test]
 fn modulated_oscillators_are_cleaner_than_at_eight_times_without_band_limiting() {
-    // Before: -32 and -41 dB.
-    for (mode, limit) in [
-        (Interaction::Pm, -40.),
-        (Interaction::PhaseDistortion, -55.),
-    ] {
+    // Dual in 0.5.1 at this depth: -32 and -41 dB. Phase distortion reaches further now.
+    for (mode, limit) in [([0., 1., 0.], -40.), ([0., 0., 1.], -45.)] {
         let mut s = extreme(12);
-        s.dual.enabled = true;
-        s.dual.mode = mode;
-        s.dual.depth = 0.6;
-        s.dual.bandwidth = 14000.;
-        s.dual.mix = 0.1;
-        s.dual.second.amplitude = 1.;
-        s.dual.second.time = 1.;
-        s.dual.second.rate = 1.;
-        s.dual.second.curve = 0.;
-        let level = off_the_harmonics(s, 1046.502);
+        let mut first = Oscillator::new(11);
+        let mut second = SecondVoice::new(12);
+        // A unison, so that only aliases are off the harmonics.
+        let link = Link {
+            depth: 0.6,
+            mix: 0.1,
+            ratio: 1.,
+            coefficient: 0.37,
+            mode,
+        };
+        let mut decimator = Decimator::new();
+        let mut next = |s: &Settings| {
+            let x = second.sample(&mut first, 1046.502, 48000., s, s, &link);
+            decimator.process(&[x, x])[0]
+        };
+        for _ in 0..24000 {
+            next(&s);
+        }
+        s.freeze = true;
+        for _ in 0..24000 {
+            next(&s);
+        }
+        let x: Vec<f32> = (0..1 << 15).map(|_| next(&s)).collect();
+        let level = inharmonic(&x, 1046.502, 48000.);
         assert!(level < limit, "{mode:?}: {level}");
     }
 }

@@ -143,5 +143,5 @@ fn main() {
             ..Settings::default()
         },
     );
-    cpu("8 voices, dual", &gendy_dsp::experimental_preset(1));
+    cpu("8 voices, Interact", &gendy_dsp::factory_preset(6));
 }

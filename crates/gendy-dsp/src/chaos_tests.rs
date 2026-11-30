@@ -17,7 +17,7 @@ fn chaotic_walks_keep_moving_and_stay_inside_for_a_long_time() {
             let mut o = Oscillator::new(21);
             for cycle in 0..60_000 {
                 let before = o.amplitudes;
-                o.evolve(&s, 220., None);
+                o.evolve(&s, 220.);
                 assert!(o.amplitudes[..o.count].iter().all(|a| a.abs() <= 1.));
                 assert!(o.durations[..o.count]
                     .iter()
@@ -53,7 +53,7 @@ fn structure(distribution: Distribution) -> (f32, f32) {
     let mut sums = [0f32; 5];
     for _ in 0..4000 {
         let durations = o.durations;
-        o.evolve(&s, 220., None);
+        o.evolve(&s, 220.);
         for i in 0..o.count {
             let change = o.amplitudes[i] - o.old[i];
             let time = o.durations[i] - durations[i];

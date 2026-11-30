@@ -37,7 +37,7 @@ fn each_choice_is_different_with_large_steps() {
         let mut o = Oscillator::new(9);
         let (mut near, mut change, mut total) = (0, 0., 0);
         for _ in 0..4000 {
-            o.evolve(&s, 200., None);
+            o.evolve(&s, 200.);
             for i in 0..o.count {
                 near += usize::from(o.amplitudes[i].abs() > 0.9);
                 change += (o.amplitudes[i] - o.old[i]).abs();

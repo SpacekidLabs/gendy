@@ -7,9 +7,10 @@ use std::sync::{
 };
 mod advanced;
 mod drone;
-mod dual;
 mod editor;
+mod interact;
 mod panels;
+mod sound;
 mod tuning;
 
 #[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
@@ -57,6 +58,13 @@ pub enum Limits {
     Fold,
 }
 impl Limits {
+    fn from_dsp(barrier: Barrier) -> Self {
+        match barrier {
+            Barrier::Reflect => Self::Reflect,
+            Barrier::Wrap => Self::Wrap,
+            Barrier::Fold => Self::Fold,
+        }
+    }
     fn dsp(self) -> Barrier {
         match self {
             Self::Reflect => Barrier::Reflect,
@@ -89,6 +97,16 @@ impl StartShape {
         Self::Random,
         Self::Noise,
     ];
+    fn from_dsp(shape: Shape) -> Self {
+        match shape {
+            Shape::Sine => Self::Sine,
+            Shape::Triangle => Self::Triangle,
+            Shape::Saw => Self::Saw,
+            Shape::Pulse => Self::Pulse,
+            Shape::Random => Self::Random,
+            Shape::Noise => Self::Noise,
+        }
+    }
     fn dsp(self) -> Shape {
         match self {
             Self::Sine => Shape::Sine,
@@ -169,8 +187,8 @@ pub struct GendyParams {
     pub barriers: EnumParam<Limits>,
     #[nested(group = "Stochastic")]
     pub synthesis: advanced::SynthesisParams,
-    #[nested(group = "Dual oscillators")]
-    pub dual: dual::DualParams,
+    #[nested(group = "Interact")]
+    pub interact: interact::InteractParams,
 }
 fn percent(name: &str, default: f32) -> FloatParam {
     FloatParam::new(name, default, FloatRange::Linear { min: 0., max: 1. })
@@ -254,14 +272,14 @@ impl Default for GendyParams {
             reset_shape: BoolParam::new("Reset shape", false),
             barriers: EnumParam::new("Barriers", Limits::Reflect),
             synthesis: advanced::SynthesisParams::default(),
-            dual: dual::DualParams::default(),
+            interact: interact::InteractParams::default(),
         }
     }
 }
 impl GendyParams {
     fn settings(&self) -> Settings {
         Settings {
-            dual: self.dual.settings(),
+            interact: self.interact.settings(),
             synthesis: self.synthesis.settings(),
             amplitude: self.amplitude.smoothed.next(),
             time: self.time.smoothed.next(),

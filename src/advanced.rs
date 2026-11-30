@@ -178,31 +178,6 @@ impl SynthesisParams {
             retrigger: self.retrigger.value(),
         }
     }
-    pub fn current(&self) -> SynthesisSettings {
-        SynthesisSettings {
-            enabled: self.enabled.value(),
-            separate_distributions: self.separate_distributions.value(),
-            amplitude_distribution: self.amplitude_distribution.value().dsp(),
-            time_distribution: self.time_distribution.value().dsp(),
-            amplitude_step: self.amplitude_step.value(),
-            time_step: self.time_step.value(),
-            amplitude_limit: self.amplitude_limit.value(),
-            duration_min: self.duration_min.value(),
-            duration_max: self.duration_max.value(),
-            amplitude_bias: self.amplitude_bias.value(),
-            time_bias: self.time_bias.value(),
-            amplitude_inertia: self.amplitude_inertia.value(),
-            time_inertia: self.time_inertia.value(),
-            coupling: self.coupling.value(),
-            sine_pull: self.sine_pull.value(),
-            update_probability: self.update_probability.value(),
-            freeze_amplitude: self.freeze_amplitude.value(),
-            freeze_time: self.freeze_time.value(),
-            time_evolution: self.time_evolution.value(),
-            seed: self.seed.value() as u32,
-            retrigger: self.retrigger.value(),
-        }
-    }
     pub(crate) fn reset(&self, setter: &ParamSetter) {
         set(setter, &self.enabled, self.enabled.default_plain_value());
         set(
