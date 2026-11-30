@@ -9,6 +9,8 @@ use dual::{DualVoice, OscSample, SharedDrive};
 #[cfg(test)]
 mod advanced_tests;
 #[cfg(test)]
+mod click_tests;
+#[cfg(test)]
 mod dual_tests;
 mod synthesis;
 pub use synthesis::SynthesisSettings;
@@ -387,8 +389,24 @@ impl Oscillator {
         self.count
     }
 }
+/// Seconds over which a stolen voice fades and a sounding voice changes level or place.
+const DECLICK: f32 = 0.005;
+#[derive(Clone)]
 struct Voice {
     new_onset: bool,
+    /// The current note started while the voice was still sounding.
+    restart: bool,
+    /// Moves to `velocity` over a few milliseconds, at `level_step` per sample.
+    level: f32,
+    level_step: f32,
+    /// Moves to `pan`.
+    place: f32,
+    /// 1, or falling to 0 once another note has taken this voice's place.
+    fade: f32,
+    fading: bool,
+    /// Last oscillator value, and what is left of a jump away from it.
+    last: f32,
+    jump: f32,
     oscillator: Oscillator,
     dual: DualVoice,
     was_dual: bool,
@@ -410,6 +428,14 @@ impl Voice {
     fn new(seed: u64) -> Self {
         Self {
             new_onset: false,
+            restart: false,
+            level: 0.,
+            level_step: 0.,
+            place: 0.5,
+            fade: 1.,
+            fading: false,
+            last: 0.,
+            jump: 0.,
             oscillator: Oscillator::new(seed),
             dual: DualVoice::new(seed),
             was_dual: false,
@@ -429,16 +455,52 @@ impl Voice {
         }
     }
     fn start(&mut self, channel: u8, note: u8, velocity: f32, age: u64, legato: bool) {
+        self.restart = self.active && !legato;
         self.new_onset = !legato;
+        // The pan follows the note in poly; the caller centers it in mono.
+        self.pan = 0.15 + (note as f32 * 0.618034).fract() * 0.7;
+        if !self.active {
+            self.envelope = 0.;
+            self.level = velocity;
+            self.place = self.pan;
+            self.jump = 0.;
+            self.fade = 1.;
+            self.fading = false;
+        }
         self.note = note;
         self.channel = channel;
         self.velocity = velocity;
+        self.level_step = 0.;
         self.held = true;
         self.sustained = false;
         self.active = true;
         self.age = age;
         // Frequency is assigned separately, from the tuning provider.
-        self.pan = 0.15 + (note as f32 * 0.618034).fract() * 0.7;
+    }
+    /// Put the voice where it belongs at once, unless it is already sounding elsewhere.
+    fn center(&mut self) {
+        self.pan = 0.5;
+        if self.envelope == 0. {
+            self.place = 0.5;
+        }
+    }
+    fn advance_level(&mut self, sr: f32, attack: f32) {
+        if self.level == self.velocity {
+            return;
+        }
+        if self.level_step == 0. {
+            // A restrike keeps its attack as fast as from silence.
+            let seconds = if self.new_onset {
+                attack.clamp(0.002, DECLICK)
+            } else {
+                DECLICK
+            };
+            self.level_step = (self.velocity - self.level) / (seconds * sr);
+        }
+        self.level += self.level_step;
+        if (self.level - self.velocity) * self.level_step >= 0. {
+            self.level = self.velocity;
+        }
     }
     fn tune(&mut self, hz: f32, seconds: f32, sr: f32) {
         if !valid_frequency(hz) {
@@ -471,13 +533,24 @@ impl Voice {
         if !self.active {
             return 0.;
         }
+        if self.fading {
+            self.fade -= 1. / (DECLICK * sr);
+            if self.fade <= 0. {
+                self.active = false;
+                return 0.;
+            }
+        }
+        self.advance_level(sr, s.attack);
+        let mut jumps = false;
         if self.new_onset && s.synthesis.enabled && s.synthesis.retrigger {
+            jumps = true;
             self.oscillator
                 .restart(s.synthesis.seed, self.note, s.points);
             self.oscillator.seed_setting = s.synthesis.seed;
         }
         if s.dual.enabled {
             if !self.was_dual || self.new_onset {
+                jumps = true;
                 self.dual.clear_filters();
             }
             let second = &s.dual.second;
@@ -489,6 +562,8 @@ impl Voice {
             }
         }
         self.was_dual = s.dual.enabled;
+        jumps &= self.restart;
+        self.restart = false;
         self.new_onset = false;
         if self.held || self.sustained {
             self.envelope = (self.envelope + 1. / (s.attack.max(0.002) * sr)).min(1.);
@@ -516,7 +591,17 @@ impl Voice {
             }
             sum * 0.25
         };
-        signal * self.envelope * self.velocity
+        // A sounding voice whose oscillator starts over slides there from where it was.
+        if jumps {
+            self.jump = self.last - signal;
+        }
+        let signal = signal + self.jump;
+        self.jump *= 1. - 1. / (0.4 * DECLICK * sr);
+        if self.jump.abs() < 1e-6 {
+            self.jump = 0.;
+        }
+        self.last = signal;
+        signal * self.envelope * self.level * self.fade
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -534,6 +619,8 @@ impl HeldNote {
 }
 pub struct Engine {
     voices: [Voice; VOICES],
+    /// Stolen voices, fading out while the new notes attack.
+    ghosts: [Voice; VOICES],
     keys: [HeldNote; 16 * 128],
     mono: bool,
     glide: f32,
@@ -555,6 +642,7 @@ impl Engine {
     pub fn new(sample_rate: f32) -> Self {
         Self {
             voices: std::array::from_fn(|i| Voice::new(0x123456789abc + i as u64 * 7777)),
+            ghosts: std::array::from_fn(|i| Voice::new(1 + i as u64)),
             keys: [HeldNote::default(); 16 * 128],
             mono: false,
             glide: 0.,
@@ -581,6 +669,9 @@ impl Engine {
             v.held = false;
             v.sustained = false;
         }
+        for v in &mut self.ghosts {
+            v.active = false;
+        }
         self.drone.active = false;
         self.drone.envelope = 0.;
         self.drone.held = false;
@@ -601,39 +692,76 @@ impl Engine {
             return;
         }
         self.mono = mono;
-        for v in &mut self.voices {
-            v.active = false;
-            v.held = false;
-            v.sustained = false;
-            v.envelope = 0.;
-        }
+        // Notes that stay keep sounding in their voice; the rest fade out.
         let mut before_age = u64::MAX;
-        for i in 0..if mono { 1 } else { VOICES } {
-            let next = self
+        let mut kept = 0;
+        for _ in 0..if mono { 1 } else { VOICES } {
+            let Some((index, key)) = self
                 .keys
                 .iter()
                 .enumerate()
                 .filter(|(_, k)| k.sounding() && k.age < before_age)
                 .max_by_key(|(_, k)| k.age)
-                .map(|(index, k)| (index, *k));
-            if let Some((index, key)) = next {
-                before_age = key.age;
-                let v = &mut self.voices[i];
-                v.start(
-                    (index / 128) as u8,
-                    (index % 128) as u8,
-                    key.velocity,
-                    key.age,
-                    false,
-                );
-                v.held = key.down;
-                v.sustained = key.sustained;
-                if mono {
-                    v.pan = 0.5;
+                .map(|(index, k)| (index, *k))
+            else {
+                break;
+            };
+            before_age = key.age;
+            let (channel, note) = ((index / 128) as u8, (index % 128) as u8);
+            let playing = (kept..VOICES).find(|&j| {
+                let v = &self.voices[j];
+                v.active && v.age == key.age && v.note == note && v.channel == channel
+            });
+            match playing {
+                Some(j) => {
+                    self.voices.swap(kept, j);
+                    let v = &mut self.voices[kept];
+                    v.pan = 0.15 + (note as f32 * 0.618034).fract() * 0.7;
                 }
-                v.tune(key.frequency, 0., self.sample_rate);
+                None => {
+                    // Prefer a silent voice, so nothing has to fade for this note.
+                    if let Some(j) = (kept..VOICES).find(|&j| !self.voices[j].active) {
+                        self.voices.swap(kept, j);
+                    }
+                    self.fade_out(kept);
+                    self.voices[kept].start(channel, note, key.velocity, key.age, false);
+                }
             }
+            let v = &mut self.voices[kept];
+            v.held = key.down;
+            v.sustained = key.sustained;
+            if mono {
+                v.center();
+            }
+            v.tune(key.frequency, 0., self.sample_rate);
+            kept += 1;
         }
+        for i in kept..VOICES {
+            self.fade_out(i);
+        }
+    }
+    /// Let the voice go: its sound fades out elsewhere and the voice is free at once.
+    fn fade_out(&mut self, index: usize) {
+        if !self.voices[index].active {
+            return;
+        }
+        let loudness = |v: &Voice| {
+            if v.active {
+                v.envelope * v.level * v.fade
+            } else {
+                -1.
+            }
+        };
+        let slot = (0..VOICES)
+            .min_by(|&a, &b| loudness(&self.ghosts[a]).total_cmp(&loudness(&self.ghosts[b])))
+            .unwrap_or(0);
+        self.ghosts[slot].clone_from(&self.voices[index]);
+        self.ghosts[slot].fading = true;
+        let v = &mut self.voices[index];
+        v.active = false;
+        v.held = false;
+        v.sustained = false;
+        v.envelope = 0.;
     }
     pub fn note_on(&mut self, channel: u8, note: u8, velocity: f32) {
         self.note_on_tuned(channel, note, velocity, Some(equal_tempered(note)));
@@ -669,10 +797,11 @@ impl Engine {
                 self.voices
                     .iter()
                     .enumerate()
-                    .min_by_key(|(_, v)| (v.held, v.age))
+                    .min_by_key(|(_, v)| (v.held || v.sustained, v.age))
                     .unwrap()
                     .0
             });
+        self.fade_out(index);
         self.voices[index].start(channel, note, velocity.clamp(0., 1.), self.age, false);
         self.voices[index].tune(hz, 0., self.sample_rate);
     }
@@ -693,9 +822,6 @@ impl Engine {
                 && v.channel as usize == index / 128
                 && v.age == key.age;
             if !same {
-                if !was_gated {
-                    v.envelope = 0.;
-                }
                 v.start(
                     (index / 128) as u8,
                     (index % 128) as u8,
@@ -704,7 +830,7 @@ impl Engine {
                     was_gated,
                 );
             }
-            v.pan = 0.5;
+            v.center();
             v.held = key.down;
             v.sustained = key.sustained;
             v.tune(
@@ -853,9 +979,14 @@ impl Engine {
         }
         let pitch = 2f32.powf(s.transpose / 12.);
         let mut out = [0.; 2];
-        for v in &mut self.voices {
+        let slide = 1. / (DECLICK * self.sample_rate);
+        for v in self.voices.iter_mut().chain(&mut self.ghosts) {
+            if !v.active {
+                continue;
+            }
             let x = v.sample(self.sample_rate, s, pitch * self.bends[v.channel as usize]) * 0.24;
-            let pan = 0.5 + (v.pan - 0.5) * s.width;
+            v.place += (v.pan - v.place) * slide;
+            let pan = 0.5 + (v.place - 0.5) * s.width;
             out[0] += x * (pan * FRAC_PI_2).cos();
             out[1] += x * (pan * FRAC_PI_2).sin();
         }

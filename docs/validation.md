@@ -7,6 +7,7 @@ What has been checked, and what hasn't. CI runs the automatic part on every push
 - **Formatting, clippy (`-D warnings`) and the test suite.**
 - **Optional layers.** Disabled or neutral Stochastic and Dual settings leave the original path unchanged. Zero Dual depth gives identical output in every mode, direction and bandwidth.
 - **Stability.** Finite, bounded output under combined extreme settings and routing automation at 22.05, 44.1, 48 and 96 kHz with eight voices.
+- **Clicks.** Restrike, legato, voice steal, mode switch and retrigger: the largest sample step at the event stays near the waveform's own, at 60 phases.
 - **Behaviour.** Seeded evolution, freeze, sustain, mono priority, legato, glide timing, drive correlation at 0, 50 and 100%, mutation timing, and bandwidth mapping.
 - **Identity.** The plugin IDs, bundle names and package names differ from 0.5.1's.
 - **MTS-ESP.** `scripts/test-mts-integration.sh` connects the vendored client to a substitute runtime: global and per-channel tuning, note filtering, live retuning, bypass, disconnecting, several instances. The substitute exists only in the test process; an installed runtime or an active master is never touched.

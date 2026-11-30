@@ -163,6 +163,7 @@ impl Lowpass {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct DualVoice {
     pub oscillator: Oscillator,
     shared_seed: u64,

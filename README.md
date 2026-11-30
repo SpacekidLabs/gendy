@@ -105,6 +105,7 @@ cargo test --workspace --locked
 scripts/test-mts-integration.sh                  # isolated MTS-ESP runtime, never touches an installed one
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run --release -p gendy-dsp --example render -- target/gendy-demo.wav             # 24-second demo
+cargo run --release -p gendy-dsp --example measure                                     # clicks, bass, aliasing and CPU in numbers
 ```
 
 `scripts/install-macos.sh` copies the bundles from `target/bundled/` into your user plugin folders and `~/Applications`. It refuses to overwrite an existing installation unless passed `--replace`.
