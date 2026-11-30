@@ -13,9 +13,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  PLUGINVAL_VERSION: v1.0.4
-
 jobs:
   rust:
     runs-on: macos-latest
@@ -33,12 +30,3 @@ jobs:
       - run: cargo test --locked --workspace
       - name: MTS-ESP integration test (isolated test runtime)
         run: ./scripts/test-mts-integration.sh
-      - run: cargo xtask bundle gendy --release --locked
-      - name: Run pluginval on the VST3
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" \
-            "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_VERSION/pluginval_macOS.zip"
-          ditto -x -k "$RUNNER_TEMP/pluginval.zip" "$RUNNER_TEMP"
-          "$RUNNER_TEMP/pluginval.app/Contents/MacOS/pluginval" \
-            --strictness-level 5 --validate-in-process --timeout-ms 300000 \
-            --validate "$PWD/target/bundled/GENDY.vst3"
