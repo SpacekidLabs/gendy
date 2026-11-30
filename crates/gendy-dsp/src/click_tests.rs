@@ -152,3 +152,33 @@ fn a_burst_of_steals_stays_finite_and_fades_away() {
     }
     assert!(e.ghosts.iter().all(|v| !v.active));
 }
+
+#[test]
+fn the_drone_fades_in_and_out_without_a_click() {
+    let s = Settings {
+        attack: 0.002,
+        release: 0.02,
+        ..loud_sine()
+    };
+    for phase in 0..60 {
+        let mut e = Engine::new(48000.);
+        let mut last = 0.;
+        e.drone(true, 36);
+        steps(&mut e, &s, 12000 + phase * 13, &mut last);
+        let normal = steps(&mut e, &s, 2000, &mut last);
+        e.drone(false, 36);
+        let off = steps(&mut e, &s, 500, &mut last);
+        // Back on at another pitch while it still fades.
+        e.drone(true, 43);
+        let on = steps(&mut e, &s, 500, &mut last);
+        e.drone(false, 43);
+        steps(&mut e, &s, 48000, &mut last);
+        assert_eq!(e.active_voices(), 0);
+        e.drone(true, 36);
+        let first = steps(&mut e, &s, 500, &mut last);
+        // The shortest attack itself is steeper than a low sine.
+        for step in [off, on, first] {
+            assert!(step < normal * 3., "{phase}: {normal} {step}");
+        }
+    }
+}

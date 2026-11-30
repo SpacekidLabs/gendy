@@ -31,7 +31,7 @@ It installs these two plugins and nothing else:
 
 ## Start here
 
-1. Load GENDY on an instrument track and hold a note, or press **HOLD TO PLAY**.
+1. Load GENDY on an instrument track and hold a note, or press **DRONE**.
 2. Pick a factory preset with the ◀ ▶ buttons at the top. Try **Glass garden**, **Slow weather** and **Copper wire**; numbers 06–11 use two oscillators.
 3. Drag in the **Mutation field**. Right makes the timing of the points drift more, up makes their height drift more. Start near the lower left and move slowly toward the upper right.
 4. Turn **Evolution** to set how far the waveform walks each cycle. **FREEZE** holds the shape you have now.
@@ -55,7 +55,7 @@ GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsoun
 - **Attack / Release** shape each note. Release is the time to fade by 60 dB.
 - **Drive** chooses where the steps come from. Random: **Uniform** spreads them evenly, **Gaussian** favours small ones, and **Cauchy** adds occasional larger moves. Chaotic: the **Logistic map** swings back and forth, so larger steps add the octave below; in the **Hénon map**, the time of each point follows its height.
 - **REFLECT / WRAP / FOLD** choose what happens when a walk steps beyond its limits: it bounces back, comes in at the other end, or folds softly and clings to the limit. Larger steps make the choice clearer.
-- **DRONE** holds a note without MIDI. Choose its pitch beside the button.
+- **DRONE** holds the last note you played, or C3 if there was none, and keeps it while you play over it. To change its pitch, switch it off, play the note and switch it on. It follows the MTS-ESP tuning, and its pitch is saved with the session.
 - **Stereo width** spreads MIDI voices. The dry drone stays centered.
 - **Output** sets the final level before a soft saturation stage.
 
@@ -84,7 +84,7 @@ In **ADVANCED**, bypassed at first: separate amplitude and time distributions, s
 
 ### Tuning in detail
 
-Tuning is read at note-on and once per audio block for held notes and release tails. Per-channel tuning tables and unmapped keys are respected, and live map changes release unmapped notes. The drone and Hold to Play use MIDI channel 1. Pitch bend and Transpose stay 12-TET semitone offsets on top of the tuned frequency. If you install the MTS-ESP runtime while your DAW is open, restart the DAW.
+Tuning is read at note-on and once per audio block for held notes and release tails. Per-channel tuning tables and unmapped keys are respected, and live map changes release unmapped notes. The drone keeps the MIDI channel of its note. Pitch bend and Transpose stay 12-TET semitone offsets on top of the tuned frequency. If you install the MTS-ESP runtime while your DAW is open, restart the DAW.
 
 ## How it works
 

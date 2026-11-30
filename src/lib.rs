@@ -6,6 +6,7 @@ use std::sync::{
     Arc,
 };
 mod advanced;
+mod drone;
 mod dual;
 mod editor;
 mod panels;
@@ -68,6 +69,8 @@ impl Limits {
 pub struct GendyParams {
     #[persist = "editor-state"]
     pub editor_state: Arc<EguiState>,
+    #[persist = "drone-pitch"]
+    pub drone_pitch: drone::DronePitch,
     #[id = "mono"]
     pub mono: BoolParam,
     #[id = "glide"]
@@ -100,8 +103,6 @@ pub struct GendyParams {
     pub freeze: BoolParam,
     #[id = "drone"]
     pub drone: BoolParam,
-    #[id = "drone-note"]
-    pub drone_note: IntParam,
     #[id = "distribution"]
     pub distribution: EnumParam<Probability>,
     #[id = "barriers"]
@@ -120,6 +121,7 @@ impl Default for GendyParams {
     fn default() -> Self {
         Self {
             editor_state: EguiState::from_size(1000, 700),
+            drone_pitch: drone::DronePitch::default(),
             mono: BoolParam::new("Monophonic", false),
             glide: FloatParam::new(
                 "Glide",
@@ -183,7 +185,6 @@ impl Default for GendyParams {
                 .with_unit(" st"),
             freeze: BoolParam::new("Freeze", false),
             drone: BoolParam::new("Drone", false),
-            drone_note: IntParam::new("Drone note", 48, IntRange::Linear { min: 24, max: 84 }),
             distribution: EnumParam::new("Probability", Probability::Uniform),
             barriers: EnumParam::new("Barriers", Limits::Reflect),
             synthesis: advanced::SynthesisParams::default(),
@@ -219,7 +220,6 @@ pub struct Shared {
     pub count: AtomicU32,
     pub voices: AtomicU32,
     pub peak: AtomicF32,
-    pub audition: AtomicBool,
     pub panic: AtomicBool,
     pub mts_connected: AtomicBool,
 }
@@ -233,7 +233,6 @@ impl Default for Shared {
             count: AtomicU32::new(12),
             voices: AtomicU32::new(0),
             peak: AtomicF32::new(0.),
-            audition: AtomicBool::new(false),
             panic: AtomicBool::new(false),
             mts_connected: AtomicBool::new(false),
         }
@@ -287,7 +286,6 @@ impl Plugin for Gendy {
     }
     fn reset(&mut self) {
         self.engine.reset();
-        self.shared.audition.store(false, Ordering::Relaxed);
     }
     fn process(
         &mut self,
@@ -306,8 +304,11 @@ impl Plugin for Gendy {
             .store(mts_enabled && self.tuning.connected(), Ordering::Relaxed);
         self.engine
             .refresh_tuning(|note, channel| self.tuning.frequency(note, channel, mts_enabled));
-        let drone_note = self.params.drone_note.value() as u8;
-        let drone_frequency = self.tuning.frequency(drone_note, 0, mts_enabled);
+        let drone = self.params.drone.value();
+        let (mut drone_channel, mut drone_note) = self.params.drone_pitch.get();
+        let mut drone_frequency = self
+            .tuning
+            .frequency(drone_note, drone_channel, mts_enabled);
         let mut event = context.next_event();
         for (index, frame) in buffer.iter_samples().enumerate() {
             while let Some(e) = event {
@@ -324,6 +325,15 @@ impl Plugin for Gendy {
                         let frequency = self.tuning.frequency(note, channel, mts_enabled);
                         self.engine
                             .note_on_tuned(channel, note, velocity, frequency);
+                        if velocity > 0. && frequency.is_some() {
+                            self.params.drone_pitch.played(channel, note, drone);
+                            if !drone {
+                                (drone_channel, drone_note) = (channel, note);
+                                drone_frequency =
+                                    self.tuning
+                                        .frequency(drone_note, drone_channel, mts_enabled);
+                            }
+                        }
                     }
                     NoteEvent::NoteOff { channel, note, .. } => self.engine.note_off(channel, note),
                     NoteEvent::MidiCC {
@@ -337,14 +347,7 @@ impl Plugin for Gendy {
                 event = context.next_event();
             }
             let settings = self.params.settings();
-            // Audition is momentary and never serialized with the session.
-            let audition =
-                self.params.editor_state.is_open() && self.shared.audition.load(Ordering::Relaxed);
-            self.engine.drone_tuned(
-                self.params.drone.value() || audition,
-                drone_note,
-                drone_frequency,
-            );
+            self.engine.drone_tuned(drone, drone_note, drone_frequency);
             let output = self.engine.sample(&settings);
             for (channel, sample) in frame.into_iter().enumerate() {
                 *sample = output[channel];

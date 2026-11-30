@@ -426,11 +426,8 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
                 .on_hover_text("Hold the waveform's current shape. Notes and envelopes keep playing.").clicked() {
                 change(setter,&p.freeze,!p.freeze.value());
             }
-            let audition=tinted_button(ui,rect(815.,28.,118.,32.),"HOLD TO PLAY",BG)
-                .on_hover_text("Hold to audition the drone note without a MIDI keyboard.");
-            shared.audition.store(audition.is_pointer_button_down_on(),Ordering::Relaxed);
             tinted_button(ui,rect(941.,28.,32.,32.),"?",BG).on_hover_text(
-                "GENDY · A living waveform\nPlay MIDI, hold to play, or enable Drone.\nDrag the mutation field to change time and amplitude drift.\nDrag or scroll knobs; Shift gives fine control. Double-click resets.\nAdvanced and Dual open the extended synthesis controls.");
+                "GENDY · A living waveform\nPlay MIDI, or press Drone: it holds the last note you played.\nDrag the mutation field to change time and amplitude drift.\nDrag or scroll knobs; Shift gives fine control. Double-click resets.\nAdvanced and Dual open the extended synthesis controls.");
 
             if button(ui,rect(20.,88.,98.,34.),"PLAY",!view.advanced && !view.dual).clicked() { view.advanced=false; view.dual=false; }
             if button(ui,rect(126.,88.,108.,34.),"ADVANCED",view.advanced).clicked() { view.advanced=true; view.dual=false; }
@@ -559,12 +556,12 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
             }
             mono(ui,pt(151.,647.),format!("{voices} ACTIVE"),9.,INK);
             mono(ui,pt(335.,578.),"PERFORMANCE",12.,INK);
-            if tinted_button(ui,rect(333.,606.,96.,30.),"DRONE",if p.drone.value() { MINT } else { BG }).clicked() { change(setter,&p.drone,!p.drone.value()); }
-            ui.scope_builder(UiBuilder::new().max_rect(rect(437.,606.,78.,30.)), |ui| {
-                ComboBox::from_id_salt("drone-note").width(78.).selected_text(note_name(p.drone_note.value())).show_ui(ui,|ui| {
-                    for n in 24..=84 { if ui.selectable_label(p.drone_note.value()==n,note_name(n)).clicked() { change(setter,&p.drone_note,n); } }
-                });
-            });
+            let drone=p.drone.value();
+            let label=if drone { format!("DRONE  {}",note_name(p.drone_pitch.get().1 as i32)) } else { "DRONE".to_owned() };
+            if tinted_button(ui,rect(333.,606.,182.,30.),&label,if drone { MINT } else { BG })
+                .on_hover_text("Hold the last note played (C3 if none). Play over it freely: it keeps its pitch until you switch it off.").clicked() {
+                change(setter,&p.drone,!drone);
+            }
             if tinted_button(ui,rect(533.,606.,76.,30.),"PANIC",PINK).clicked() { change(setter,&p.drone,false); shared.panic.store(true,Ordering::Relaxed); }
             dotted_divider(ui,pt(809.,0.).x,pt(0.,582.).y,pt(0.,649.).y);
             ui.scope_builder(UiBuilder::new().max_rect(rect(650.,594.,145.,47.)),|ui| {
@@ -578,7 +575,7 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
                 ui.add(nih_plug_egui::widgets::ParamSlider::for_param(&p.gain,setter).with_width(62.));
             });
             for i in 0..8 { ui.painter().circle_filled(pt(36.+i as f32*14.,678.),3.2,if i<voices { GREEN } else { INK }); }
-            mono(ui,pt(283.,674.),"PLAY MIDI OR HOLD TO PLAY  ·  SHIFT + DRAG FOR FINE CONTROL",9.,MUTED);
+            mono(ui,pt(283.,674.),"PLAY MIDI OR PRESS DRONE  ·  SHIFT + DRAG FOR FINE CONTROL",9.,MUTED);
             let peak=shared.peak.load(Ordering::Relaxed);
             for i in 0..24 {
                 let level=(20.*peak.max(0.000001).log10()+60.)/60.;

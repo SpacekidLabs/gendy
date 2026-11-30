@@ -11,6 +11,7 @@ A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`G
 - Much less aliasing on high notes: the corners of the wave are band-limited.
 - Barriers: reflect, wrap or fold when a walk reaches its limit.
 - Chaotic drive: the logistic and Hénon maps beside the three random distributions.
+- Drone is one button that holds the last note played (C3 if none). The note menu and Hold to Play are gone.
 
 ## 0.5.1
 
