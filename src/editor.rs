@@ -586,7 +586,7 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
                 let level=(20.*peak.max(0.000001).log10()+60.)/60.;
                 ui.painter().rect_filled(rect(824.+i as f32*4.,675.,2.,9.),1,if i as f32/24.<level { if i>20 { CORAL } else { GREEN } } else { MUTED });
             }
-            mono(ui,pt(936.,674.),"v0.5.1",9.,MUTED);
+            mono(ui,pt(936.,674.),concat!("v",env!("CARGO_PKG_VERSION")),9.,MUTED);
         });
         },
     )
