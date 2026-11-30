@@ -1,228 +1,143 @@
 # GENDY
 
-**A living waveform instrument.** A Rust VST3 / CLAP synthesizer inspired by Iannis Xenakis's dynamic stochastic synthesis. Pastel instrument panels, bold ink outlines, and a waveform you can watch becoming something else.
+**A living waveform instrument (VST3 / CLAP, macOS), after Iannis Xenakis's dynamic stochastic synthesis.** You see one cycle of a waveform, and every cycle its points take a small random step. Keep the steps tiny for a tone that breathes, or let them run until it breaks into noise.
 
-![GENDY v0.5.1 Play page, with waveform display, mutation field, and character knobs](docs/screenshots/gendy-play.png)
+![GENDY's Play page: waveform, mutation field and character knobs](docs/screenshots/gendy-play.png)
 
-## New in 0.5.1
+Listen: demo renders are attached to the [release](https://github.com/SpacekidLabs/gendy/releases).
 
-Dual and Advanced now use the same rotary knobs, mint/coral accents, cards, and
-segmented controls as Play. Acoustic is organized into Body / Impact, Touch /
-Texture, and Motion / Keys; Pitch has a contour preview; each oscillator's
-stochastic controls have Random Walks and Limits / Behavior pages. Dual separates
-Cross-modulation from Oscillators. Every page fits without scrolling.
+## Install
 
-The editor now forwards musical QWERTY keys to its parent DAW while controls have
-mouse focus. Text entry still captures typing, and navigation keys remain available
-to focused menus. A held key's release follows the same route as its press. Your
-DAW's computer MIDI keyboard must be enabled. The synth itself does not synthesize
-notes from keyboard letters in standalone mode.
+You need a Mac with macOS 11 or later (Apple Silicon or Intel) and a DAW that hosts VST3 or CLAP instruments.
 
-## New in 0.5
+1. Download `GENDY-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/gendy/releases).
+2. Open it. The installer isn't signed with an Apple developer certificate, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 or earlier you can instead right-click the file and choose **Open**.
+3. Restart your DAW or rescan its plugins. GENDY shows up as an instrument, by *Gendy Instruments*.
 
-**DUAL** adds a second independent GENDY oscillator and directional linear FM, PM,
-and continuous phase distortion. Dual starts off; the original single-oscillator
-sound and old sessions retain the original signal path. Enable **Dual oscillators**
-in the Dual tab, or select one of six new factory presets: Coupled Reeds, Stochastic
-Brass, Chaotic Metallic, Organic Drift, Broken Digital, and Living Oscillators.
+It installs these two plugins and nothing else:
 
-Both oscillators follow the same microtuned note, glide, pitch bend, and pitch
-envelope before their independent ratios and fine tuning. Each has its own level,
-breakpoints, amplitude/time drift, evolution, interpolation, probability, and freeze.
-**Advanced** has separate pages for their complete stochastic controls. Acoustic
-layers, body resonances, Tone, Space, and the original performance controls remain
-available. Global Freeze holds both oscillators.
+- `/Library/Audio/Plug-Ins/VST3/GENDY.vst3`
+- `/Library/Audio/Plug-Ins/CLAP/GENDY.clap`
 
-Choose **Mode**, **Direction**, and **Depth**. Set **Mix to oscillator 2** to 0% with
-2 > 1 routing to hear oscillator 1 while oscillator 2 only modulates it. Levels affect
-the output mixer, not modulation. Modulation bandwidth uses a true logarithmic
-0.1 Hz–18 kHz range, with a smoothed two-pole low-pass. Narrow settings suppress
-rapid modulation; they do not convert the modulator into an LFO or normalize its level.
+**To uninstall**, delete those two files and restart your DAW. If you also copied an earlier build into `~/Library/Audio/Plug-Ins/` by hand, remove it, or your DAW may list GENDY twice.
 
-Amplitude and time **Correlation** separately combine common and independent
-random driving values. 0% is independent; 100% supplies the same uniform drive
-sequence, indexed by mutation number and breakpoint, at each oscillator's own
-update rate. Different settings can still produce different waveforms. Partial
-correlation uses equal-power weights; the measured correlation matches the control
-for uniform independent steps. Gaussian/Cauchy independent distributions have
-different variances, so the numerical correlation may differ at intermediate settings.
-This shares random steps, never crossfades audio. Each oscillator retains its own
-waveform, random generator, and mutation history.
+## Not supported
 
-FM uses bipolar, analytically DC-corrected modulation and linear frequency
-excursions, clamped to positive frequencies at extreme depths (not through-zero FM).
-PM displaces interpolated phase reads without changing the carrier clock.
-Phase distortion uses a continuous, monotonic sinusoidal phase warp. Routing is
-strictly one-way, with no feedback. The dual path runs at 8× sample rate with a
-fourth-order low-pass before downsampling; extreme shapes can still alias. Zero
-depth removes modulation but retains the dual mixer and its antialias filter.
-Dual off uses the original 4× path; disabling it cannot undo waveform history
-accumulated while playing. All new parameters are saved and automatable.
+- Logic Pro and GarageBand: there is no Audio Unit
+- Scala files and MIDI tuning SysEx (use an [MTS-ESP](#microtuning-mts-esp) master for tunings)
+- Windows and Linux: no builds yet
 
-## New in 0.4
+## Start here
 
-**ACOUSTIC ON/OFF** is now a direct toggle. First use loads a subtle blend; later
-clicks bypass and restore your adjustments. Open **ADVANCED** for the Acoustic,
-Pitch envelope, and Stochastic synthesis pages. The new sections have independent
-enable switches and default to bypass.
+1. Load GENDY on an instrument track and hold a note, or press **HOLD TO PLAY**.
+2. Pick a factory preset with the ◀ ▶ buttons at the top. Try **Glass garden**, **Slow weather** and **Copper wire**; numbers 06–11 use two oscillators.
+3. Drag in the **Mutation field**. Right makes the timing of the points drift more, up makes their height drift more. Start near the lower left and move slowly toward the upper right.
+4. Turn **Evolution** to set how far the waveform walks each cycle. **FREEZE** holds the shape you have now.
+5. Press **DUAL** for the second oscillator, then **DUAL OSCILLATORS** to turn it on. Press **ACOUSTIC OFF** to add a subtle blend of body and attack, and find its controls under **ADVANCED**.
 
-The pitch envelope has bipolar semitone depth, attack, decay, sustain, release,
-decay curve, velocity response, and optional legato retrigger. It offsets the tuned
-note rather than changing the tuning table. Zero sustain returns to the tuned pitch.
+Drag knobs vertically or horizontally, or scroll over them. Shift gives fine control and double-click resets. Every sound control is automatable and saved with your session.
 
-The stochastic page exposes separate amplitude/time distributions, step scales,
-reflecting boundaries, bias, inertia, coupling, sine attraction, mutation probability,
-independent freezes, pitch compensation, and seed/retrigger controls. The original
-Mutation field, Evolution, Points, Roundness, and Probability controls still apply.
-Factory presets reset all optional sections. Existing v0.3 Acoustic settings and
-older host state remain compatible. The one-click blend includes tiny pitch drift
-and key detuning; both can be set to zero in Advanced for exact tuning.
+## Microtuning (MTS-ESP)
 
-## New in 0.3
+GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsound.com/mtsespmini.php), as soon as one is running in your DAW. The top-right indicator shows **LINKED** when connected, **WAITING** when there is no master, and **12-TET** when MTS-ESP is off. Without a master it plays A4 = 440 Hz equal temperament.
 
-An optional **Acoustic** panel adds envelopes, body resonances, transient texture,
-key and velocity response, drift, coloration, and pitch-independent evolution.
-Everything starts bypassed, preserving the original sound.
+[More about tuning](#tuning-in-detail)
 
-## New in 0.2
+## Controls
 
-**MTS-ESP microtuning**, **Mono mode**, and **Glide**. The original host parameter IDs and plugin IDs are unchanged; old sessions default to Poly, Glide off, and MTS-ESP enabled (12-TET if no master is present).
+### Play
 
-## Play
-
-Built bundles are in `target/bundled/`:
-
-- **GENDY.vst3** — stereo MIDI instrument for VST3 hosts.
-- **GENDY.clap** — stereo MIDI instrument for CLAP hosts.
-- **GENDY.app** — standalone macOS instrument.
-
-Open the app and hold **HOLD TO PLAY**, or enable **DRONE**. Choose its pitch beside the drone button. In a DAW, load GENDY on an instrument track and send MIDI notes. Eight MIDI voices plus an independent drone; sustain (CC64), channel pitch bend (±2 semitones), all notes off (CC123), and all sound off (CC120) are supported.
-
-Drag the **mutation field**: right increases segment-duration drift; up increases amplitude drift. Start near the lower left and move slowly toward the upper right. **Freeze** stops the random walk at its current shape. Release Freeze to let it evolve again.
-
-- **Evolution** controls how far the waveform walks each cycle.
-- **Points** chooses 3–24 breakpoints. Changes are applied at the next cycle boundary.
-- **Roundness** moves from straight segments to smooth interpolation.
-- **Tone** softens the sound with a two-pole low-pass filter.
+- **Points** chooses 3–24 breakpoints. Changes apply at the next cycle.
+- **Roundness** moves from straight segments to smooth curves.
+- **Tone** is a two-pole low-pass filter.
 - **Space** adds a dark, cross-fed stereo echo.
 - **Attack / Release** shape each note. Release is the time to fade by 60 dB.
-- **Width** spreads MIDI voices across the stereo field. The dry drone is centered.
+- **Probability** chooses the random steps. **Uniform** spreads them evenly, **Gaussian** favours small ones, and **Cauchy** adds occasional larger moves.
+- **DRONE** holds a note without MIDI. Choose its pitch beside the button.
+- **Stereo width** spreads MIDI voices. The dry drone stays centered.
 - **Output** sets the final level before a soft saturation stage.
 
-Drag knobs vertically or horizontally, or scroll over them; hold Shift for fine control; double-click to reset. All sound controls are automatable and saved in host state. Transpose (±24 semitones) is also available through the host's parameter list. The factory menu retains five original starting points: First light, Glass garden, Fault lines, Slow weather, and Copper wire. Loading a starting point preserves your output level, transpose, and drone performance controls.
+Eight MIDI voices plus the independent drone. GENDY responds to sustain (CC64), pitch bend (±2 semitones per channel), all notes off (CC123) and all sound off (CC120). Transpose (±24 semitones) is in the host's parameter list.
 
-**Uniform** makes evenly spread random steps. **Gaussian** is a bounded, bell-shaped approximation made from four uniform draws. **Cauchy** uses a truncated heavy-tailed distribution for occasional larger moves.
+Loading a preset keeps your output level, transpose, drone, Mono, Glide and MTS-ESP settings.
 
-## Microtuning and mono playing
+### Mono and Glide
 
-**MTS-ESP** is on by default. Load an MTS-ESP master in your DAW and GENDY follows its tuning automatically. The top-right indicator shows **LINKED** when connected, **WAITING** when enabled without a master, or **12-TET** when bypassed. Without a master, tuning falls back to A4 = 440 Hz equal temperament. If the MTS-ESP runtime was installed after launching the host, restart the host so the official client can load it.
+**MONO** plays one MIDI voice with last-note priority. Overlapping notes are legato: the envelope continues, and releasing the newest note returns to the most recent key still held or sustained. The drone can still sound alongside.
 
-Tuning is queried at note-on and once per audio block for active notes, release tails, and held keys. Per-channel tuning tables and unmapped keys are respected. Live map changes release unmapped notes. The drone and Hold to Play use MIDI channel 1 (API channel 0). Pitch bend and Transpose remain relative 12-TET semitone offsets on top of the tuned frequency. This is MTS-ESP client support; direct Scala-file loading and MIDI Tuning Standard SysEx input are not implemented.
+**Glide** runs from Off to 2000 ms and is linear in pitch, also between microtonal notes. The first note after silence starts at its own pitch. Glide also applies to drone pitch changes in Mono mode; Poly has no portamento.
 
-Choose **MONO** for one MIDI voice with last-note priority. Overlapping notes are legato: the envelope continues, and releasing the newest note returns to the most recent key still held or sustained. Releasing the sustain pedal removes pedal-held notes and returns to any remaining physical key. Switching Mono/Poly rebuilds the held notes, including their current tuning.
+### Dual
 
-**Glide** runs from Off to 2000 ms and is linear in pitch (logarithmic in frequency), including between microtonal notes. The first note after silence starts at its tuned pitch; a new note while the voice is still active glides from its current pitch. Changing the time takes effect on the next pitch target; setting Off ends an in-progress glide. Glide also applies to drone pitch changes in Mono mode. Poly mode has no portamento, and the independent drone can still sound alongside the mono MIDI voice.
+**Dual** adds a second GENDY oscillator with its own ratio, fine tune, level, points, drift, evolution, interpolation, probability and freeze. It starts off, and the original sound is unchanged until you enable it. Both oscillators follow the same note, glide, bend and pitch envelope.
 
-The Mono, Glide, and MTS-ESP controls are automated and saved by the host. Factory sound selection preserves all three performance settings.
+- Choose FM, PM or phase distortion, the direction (1 > 2 or 2 > 1) and **Depth**. Routing is one-way, with no feedback.
+- Set **Osc 2 mix** to 0% with 2 > 1 routing to hear oscillator 1 while oscillator 2 only modulates it. Levels affect the output mix, not the modulation.
+- **Bandwidth** (0.1 Hz–18 kHz) low-passes the modulation. Narrow settings suppress rapid modulation; they don't turn the modulator into an LFO.
+- **Amplitude link** and **Time link** make the two random walks share their steps. 0% is independent, 100% uses the same sequence. The two waveforms can still differ when their settings do.
 
-The official [ODDSound MTS-ESP client](https://github.com/ODDSound/MTS-ESP) is vendored at a fixed revision under `vendor/mts-esp`; its system runtime is dynamically loaded, not bundled. ODDSound's [MTS-ESP Mini](https://oddsound.com/mtsespmini.php) is a free compatible master.
+### Acoustic
 
-## Optional acoustic controls (v0.3)
+Optional, off by default, and in **ADVANCED → Acoustic**. The **ACOUSTIC** button loads a subtle blend the first time; later clicks bypass and restore your settings.
 
-Open **ADVANCED**, then **Acoustic**. The original parameter IDs, ranges,
-and defaults remain unchanged. **Acoustic** is off by default. Its toggle loads the subtle blend when no layers
-are configured; custom settings are retained across off/on clicks. All 29 new parameters
-are automatable and saved in host state.
+- **Body / Impact:** six body resonances, spectral damping, box tone, decay and sustain after the attack, a strike layer and transient drive.
+- **Touch / Texture:** velocity response, legato texture, and three filtered onset puffs. Negative timing puts the noise up to 20 ms before the note.
+- **Motion / Keys:** slow drift of pitch, tone and roundness, key tracking, per-key timbre and detuning. **Pitch-independent walk** evens out evolution across the keyboard.
 
-- **Envelope and impact:** optional Decay/Sustain after the existing Attack,
-  a separate Strike layer, and transient-only Drive. Enable the envelope and lower
-  Sustain for notes that decay while held.
-- **Instrument body:** six short resonances with Mix, Size, and Body damping.
-  Spectral damping darkens the source with time and shortens higher resonances.
-  Box tone adds gentle irregular EQ. The original Space echo remains separate.
-- **Key tracking:** per-voice brightness, level, and decay/release tracking use
-  actual tuned frequency, with middle C as the reference. Tone stays in its original
-  position as a final shared filter; optional brightness filters precede it.
-- **Playing dynamics:** independent velocity amounts for brightness, strike, and
-  mutation. Legato texture adds a short noise puff on overlapping mono notes.
-- **Transient texture:** three filtered onset puffs with brightness, timing, and
-  per-hit variation. Negative timing delays the pitched onset by up to 20 ms so
-  noise precedes it; positive timing delays only noise. Zero Transient noise
-  introduces no onset delay.
-- **Slow movement:** smooth per-voice pitch, Tone, and Roundness drift with a
-  rate control. Pitch drift is measured in cents and is separate from mutation.
-- **Key identity:** deterministic note-seeded timbre and optional cents detuning.
-  Key detuning and Pitch drift default to zero, preserving MTS-ESP tuning targets.
-  Pitch-independent evolution compensates per-cycle random-walk step size for
-  frequency, approximately equalizing variation per second; it is not a fixed-rate LFO.
+The blend includes tiny pitch drift and key detuning. Set both to zero for exact tuning.
 
-Zero amounts bypass their layers; envelope and evolution have explicit switches.
-The master bypass retains settings. **Reset / off** restores all new
-defaults and disables the master. Loading an original factory starting point also
-resets the optional controls. Older host states explicitly receive neutral defaults
-for missing options, including when loaded into a previously edited instance.
-Random history and effect tails remain unserialized, as in the original engine.
+### Pitch envelope and stochastic synthesis
 
-Regression tests compare all five original factory sounds sample for sample against
-pre-change recordings at 44.1, 48, and 96 kHz, including MIDI, mono glide, tuning,
-freeze, drone, and effect tails. This verifies unchanged sound with options bypassed;
-bypassing mutation or pitch options after using them cannot undo accumulated waveform
-history.
+Both are in **ADVANCED** and start bypassed.
 
-Render an optional-engine demo with:
+- **Pitch envelope:** depth in semitones, attack, decay, sustain, release, decay curve, velocity and optional legato retrigger. It offsets the tuned note. Zero sustain returns to it.
+- **Stochastic:** separate amplitude and time distributions, step sizes, reflecting boundaries, bias, inertia, coupling, sine attraction, mutation probability, freezes, pitch compensation and seed. Dual has the full set for each oscillator.
+
+### Tuning in detail
+
+Tuning is read at note-on and once per audio block for held notes and release tails. Per-channel tuning tables and unmapped keys are respected, and live map changes release unmapped notes. The drone and Hold to Play use MIDI channel 1. Pitch bend and Transpose stay 12-TET semitone offsets on top of the tuned frequency. If you install the MTS-ESP runtime while your DAW is open, restart the DAW.
+
+## How it works
+
+Each oscillator keeps a list of amplitudes and positive segment durations, and both walk randomly between reflecting barriers. Durations are normalized to one cycle, so the pitch holds while the inside of the cycle deforms. Old and new curves morph across the cycle to keep the wrap continuous.
+
+This is a **musically tuned variant**, not a bit-exact GENDY1: cycle length is pitch-normalized, the waveform morphs between generations, and roundness is adjustable.
+
+The oscillator runs at 4× sample rate with box averaging (Dual at 8× with a fourth-order low-pass). That reduces aliasing but isn't fully band-limited, so aggressive shapes at high pitches can alias. FM is linear and stays at positive frequencies, PM displaces phase reads without changing the carrier clock, and phase distortion is a continuous, monotonic warp.
+
+The audio thread uses fixed voice arrays and preallocated echo buffers, takes no locks and allocates nothing. A fixed seed makes offline rendering reproducible. Waveform history and effect tails aren't saved, so a recalled session starts with a fresh history.
+
+## Developers
+
+You need stable Rust and, on macOS, the Xcode Command Line Tools.
 
 ```sh
-cargo run --release -p gendy-dsp --example render -- artifacts/gendy-acoustic-demo.wav --acoustic
-```
-
-See the [v0.3 validation report](artifacts/VALIDATION-v0.3.md),
-[VST3 log](artifacts/pluginval-v0.3.txt), and
-[optional-engine demo](artifacts/gendy-acoustic-demo.wav).
-
-## Install on macOS
-
-
-Copy `target/bundled/GENDY.vst3` into `~/Library/Audio/Plug-Ins/VST3/`, and optionally `GENDY.clap` into `~/Library/Audio/Plug-Ins/CLAP/`. Copy `GENDY.app` anywhere convenient, then rescan plugins in your DAW. `scripts/install-macos.sh` performs these copies and refuses to overwrite an existing installation unless passed `--replace`.
-
-The local build targets **Apple Silicon**. Intel Macs, Windows, and Linux need their own builds. The app and bundles are locally ad-hoc signed, not notarized for public distribution. Logic requires Audio Units, which this project does not export.
-
-## Build
-
-Requires stable Rust and the platform's audio/windowing build dependencies. On macOS, install Xcode Command Line Tools. Dependencies are pinned by `Cargo.lock`; NIH-plug is pinned to a specific Git revision.
-
-```sh
-cargo xtask bundle gendy --release --locked
+cargo xtask bundle gendy --release --locked      # VST3, CLAP and the standalone app in target/bundled/
 cargo test --workspace --locked
-scripts/test-mts-integration.sh
+scripts/test-mts-integration.sh                  # isolated MTS-ESP runtime, never touches an installed one
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo run --release -p gendy-dsp --example render -- artifacts/gendy-demo.wav
+cargo run --release -p gendy-dsp --example render -- target/gendy-demo.wav             # 24-second demo
+cargo run --release -p gendy-dsp --example render -- target/gendy-acoustic-demo.wav --acoustic
 ```
 
-`cargo run --release --bin gendy -- --help` lists standalone audio-device and MIDI-port options. The standalone wrapper selects CoreAudio on macOS; use its CLI options to choose a specific device or MIDI input.
+`scripts/install-macos.sh` copies the bundles from `target/bundled/` into your user plugin folders and `~/Applications`. It refuses to overwrite an existing installation unless passed `--replace`.
 
-## Validation
+To build the universal installer: `rustup target add aarch64-apple-darwin x86_64-apple-darwin` once, then `scripts/make-pkg.sh` (output in `target/pkg/`).
 
-See [the 0.2 validation report](artifacts/VALIDATION-v0.2.md) and [VST3 log](artifacts/pluginval-v0.2.txt). The test suite now covers mono priority, legato, microtonal glide timing, live retuning, mapping filters, sustain, and mode changes. The isolated MTS integration test substitutes a test runtime in its own process; it never changes the installed runtime or an active master. The [original 24-second demo](artifacts/gendy-demo.wav) remains available.
+The **standalone app** isn't in the release. `cargo run --release --bin gendy -- --help` lists its audio-device and MIDI-port options; it uses CoreAudio on macOS. It doesn't play notes from keyboard letters. In a DAW, the editor passes those keys on to the host's computer MIDI keyboard.
 
-## Under the panel
+- `src/lib.rs`: plugin exports, host parameters, MIDI and automation
+- `src/editor.rs`, `src/panels.rs`: the egui interface and factory presets
+- `src/acoustic.rs`, `src/advanced.rs`, `src/dual.rs`: optional parameters and state migration
+- `src/tuning.rs`: thread-exclusive MTS-ESP client wrapper
+- `crates/gendy-dsp`: dependency-free engine, tests and the demo renderer
+- `tests/mts_runtime_fixture.cpp`: isolated MTS runtime for the integration test
+- `vendor/`: the official MTS-ESP client (unmodified) and egui-baseview with a keyboard patch
 
-`crates/gendy-dsp` is a dependency-free engine. Each oscillator keeps arrays of amplitudes and positive segment durations. Independent random walks reflect at amplitude and duration barriers. Durations normalize to one cycle, preserving the fundamental frequency while the interior of the cycle deforms. Old and new curves morph across the cycle to keep the wrap continuous. Changing point count resamples the existing shape.
+[What is tested, and what isn't](docs/validation.md) · [Changelog](CHANGELOG.md)
 
-This is a **musically tuned Gendy-inspired variant**, not a bit-exact GENDY1 emulation: cycle length is pitch-normalized, the waveform morphs between generations, and interpolation roundness is adjustable. The oscillator runs at 4× sample rate and uses box averaging before the tone filter; this reduces aliasing but is not a fully band-limited oscillator. Aggressive shapes at high pitches can alias.
+## Credits and license
 
-The audio thread uses fixed voice/point arrays, preallocated echo buffers, and atomic GUI telemetry. It takes no locks and performs no heap allocation during processing. Debug plugin builds enable NIH-plug's allocation guard. A fixed RNG seed makes offline rendering reproducible; active random-walk history and effect tails are not serialized, so recalled settings restart with a fresh waveform history.
+Built with [NIH-plug](https://github.com/robbert-vdh/nih-plug), [egui](https://github.com/emilk/egui) and the official [ODDSound MTS-ESP client](https://github.com/ODDSound/MTS-ESP), whose runtime is loaded if installed and isn't bundled. [SuperCollider's Gendy1 documentation](https://doc.sccode.org/Classes/Gendy1.html) is a useful introduction to the method. No SuperCollider source is copied.
 
-- `src/lib.rs`: plugin exports, host parameters, MIDI and automation.
-- `src/editor.rs`: native egui interface and factory starting points.
-- `src/acoustic.rs`: optional parameters, state migration, and Acoustic panel.
-- `crates/gendy-dsp/src/acoustic.rs`: optional per-voice resonances, texture, and drift.
-- `src/tuning.rs`: owned, thread-exclusive MTS-ESP client wrapper.
-- `tests/mts_runtime_fixture.cpp`: isolated MTS runtime fixture for integration tests.
-- `crates/gendy-dsp/src/lib.rs`: stochastic oscillator, voice engine, stereo echo, tests.
-- `crates/gendy-dsp/examples/render.rs`: deterministic sound demo.
-
-## Foundations
-
-Built with [NIH-plug](https://github.com/robbert-vdh/nih-plug) and [egui](https://github.com/emilk/egui). The synthesis approach draws on Xenakis's dynamic stochastic synthesis; [SuperCollider's Gendy1 documentation](https://doc.sccode.org/Classes/Gendy1.html) is a useful introduction to amplitude and duration random walks. No SuperCollider source is copied.
-
-Project code is GPL-3.0-or-later, consistent with the GPL requirements of the pinned VST3 binding. Dependency licenses remain their own. See `THIRD_PARTY.md`.
+GPL-3.0-or-later, as the pinned VST3 binding requires. Dependencies keep their own licenses: see [THIRD_PARTY.md](THIRD_PARTY.md).
