@@ -63,14 +63,11 @@ fn independent_freezes_and_zero_probability_hold_the_requested_walks() {
 }
 
 #[test]
-fn stochastic_boundaries_and_extreme_pitch_envelopes_remain_finite() {
+fn stochastic_boundaries_remain_finite() {
     for sr in [22050., 44100., 48000., 96000.] {
         let mut e = Engine::new(sr);
-        let mut s = Settings {
-            acoustic: AcousticSettings::subtle(),
-            ..Default::default()
-        };
-        s.synthesis = SynthesisSettings {
+        let mut s = Settings::default();
+        let synthesis = SynthesisSettings {
             enabled: true,
             separate_distributions: true,
             amplitude_distribution: Distribution::Cauchy,
@@ -89,20 +86,12 @@ fn stochastic_boundaries_and_extreme_pitch_envelopes_remain_finite() {
             time_evolution: true,
             ..Default::default()
         };
-        s.pitch_envelope = PitchEnvelopeSettings {
-            enabled: true,
-            amount: 48.,
-            attack: 0.,
-            decay: 0.1,
-            sustain: 0.5,
-            ..Default::default()
-        };
+        s.synthesis = synthesis;
         for note in [0, 12, 24, 48, 72, 96, 115, 127] {
             e.note_on(0, note, 1.);
         }
         for i in 0..24000 {
             if i == 8000 {
-                s.pitch_envelope.amount = -48.;
                 s.synthesis.amplitude_bias = -1.;
             }
             if i == 16000 {
@@ -147,29 +136,11 @@ fn note_retrigger_repeats_stochastic_history_across_voice_allocations() {
     let mut fresh = Voice::new(778);
     fresh.start(0, 60, 0.8, 1, false);
     fresh.tune(301.25, 0., 48000.);
-    // Compare oscillator histories; the legacy amplitude envelope may continue on a reused voice.
+    // Compare oscillator histories; the amplitude envelope may continue on a reused voice.
     for _ in 0..12000 {
         b.sample(48000., &s, 1.);
         fresh.sample(48000., &s, 1.);
     }
     assert_eq!(b.oscillator.amplitudes, fresh.oscillator.amplitudes);
     assert_eq!(b.oscillator.edges, fresh.oscillator.edges);
-}
-
-#[test]
-fn subtle_acoustic_blend_is_active_and_master_bypass_remains_exact() {
-    let mut a = Engine::new(48000.);
-    let mut b = Engine::new(48000.);
-    a.note_on(0, 60, 0.8);
-    b.note_on(0, 60, 0.8);
-    let original = Settings::default();
-    let mut s = Settings {
-        acoustic: AcousticSettings::subtle(),
-        ..Default::default()
-    };
-    assert!(s.acoustic.active());
-    s.acoustic.enabled = false;
-    for _ in 0..10000 {
-        assert_eq!(a.sample(&original), b.sample(&s));
-    }
 }

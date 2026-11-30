@@ -5,7 +5,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
 };
-mod acoustic;
 mod advanced;
 mod dual;
 mod editor;
@@ -52,8 +51,6 @@ pub struct GendyParams {
     pub curve: FloatParam,
     #[id = "tone"]
     pub tone: FloatParam,
-    #[id = "space"]
-    pub space: FloatParam,
     #[id = "width"]
     pub width: FloatParam,
     #[id = "attack"]
@@ -72,10 +69,8 @@ pub struct GendyParams {
     pub drone_note: IntParam,
     #[id = "distribution"]
     pub distribution: EnumParam<Probability>,
-    #[nested(group = "Acoustic")]
-    pub acoustic: acoustic::AcousticParams,
-    #[nested(group = "Advanced")]
-    pub advanced: advanced::AdvancedParams,
+    #[nested(group = "Stochastic")]
+    pub synthesis: advanced::SynthesisParams,
     #[nested(group = "Dual oscillators")]
     pub dual: dual::DualParams,
 }
@@ -122,7 +117,6 @@ impl Default for GendyParams {
             )
             .with_smoother(SmoothingStyle::Logarithmic(30.))
             .with_value_to_string(formatters::v2s_f32_hz_then_khz(1)),
-            space: percent("Space", 0.25),
             width: percent("Width", 0.7),
             attack: FloatParam::new(
                 "Attack",
@@ -154,8 +148,7 @@ impl Default for GendyParams {
             drone: BoolParam::new("Drone", false),
             drone_note: IntParam::new("Drone note", 48, IntRange::Linear { min: 24, max: 84 }),
             distribution: EnumParam::new("Probability", Probability::Uniform),
-            acoustic: acoustic::AcousticParams::default(),
-            advanced: advanced::AdvancedParams::default(),
+            synthesis: advanced::SynthesisParams::default(),
             dual: dual::DualParams::default(),
         }
     }
@@ -163,17 +156,14 @@ impl Default for GendyParams {
 impl GendyParams {
     fn settings(&self) -> Settings {
         Settings {
-            acoustic: self.acoustic.settings(),
             dual: self.dual.settings(),
-            pitch_envelope: self.advanced.pitch.settings(),
-            synthesis: self.advanced.synthesis.settings(),
+            synthesis: self.synthesis.settings(),
             amplitude: self.amplitude.smoothed.next(),
             time: self.time.smoothed.next(),
             rate: self.rate.smoothed.next(),
             points: self.points.value() as usize,
             curve: self.curve.smoothed.next(),
             tone: self.tone.smoothed.next(),
-            space: self.space.smoothed.next(),
             width: self.width.smoothed.next(),
             attack: self.attack.value(),
             release: self.release.value(),
@@ -245,11 +235,6 @@ impl Plugin for Gendy {
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
     type SysExMessage = ();
     type BackgroundTask = ();
-    fn filter_state(state: &mut PluginState) {
-        acoustic::AcousticParams::migrate(state);
-        advanced::AdvancedParams::migrate(state);
-        dual::DualParams::migrate(state);
-    }
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
     }
@@ -350,7 +335,8 @@ impl Plugin for Gendy {
     }
 }
 impl ClapPlugin for Gendy {
-    const CLAP_ID: &'static str = "audio.gendy.instrument";
+    // Not 0.5.1's IDs: both plugins can be installed, and old sessions keep loading 0.5.1.
+    const CLAP_ID: &'static str = "audio.gendy.gendy-1";
     const CLAP_DESCRIPTION: Option<&'static str> =
         Some("A living waveform instrument. Dynamic stochastic breakpoint synthesis.");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
@@ -362,9 +348,57 @@ impl ClapPlugin for Gendy {
     ];
 }
 impl Vst3Plugin for Gendy {
-    const VST3_CLASS_ID: [u8; 16] = *b"GendyLivingWave1";
+    const VST3_CLASS_ID: [u8; 16] = *b"GendyLivingWave2";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
         &[Vst3SubCategory::Instrument, Vst3SubCategory::Synth];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Installing this plugin must never touch 0.5.1, which old sessions need.
+    #[test]
+    fn identity_differs_from_0_5_1() {
+        assert_ne!(Gendy::CLAP_ID, "audio.gendy.instrument");
+        assert_ne!(&Gendy::VST3_CLASS_ID, b"GendyLivingWave1");
+        // nih-plug derives the bundle identifier from the package name.
+        assert_ne!(env!("CARGO_PKG_NAME"), "gendy");
+        let bundler = include_str!("../bundler.toml");
+        assert!(bundler.contains("[gendy1]") && bundler.contains("name = \"GENDY-1\""));
+        for script in [
+            include_str!("../scripts/install-macos.sh"),
+            include_str!("../scripts/make-pkg.sh"),
+            include_str!("../scripts/pkg/welcome.html"),
+            include_str!("../.github/workflows/pluginval.yml"),
+        ] {
+            for old in [
+                "GENDY.vst3",
+                "GENDY.clap",
+                "GENDY.app",
+                "audio.gendy.instrument",
+            ] {
+                for line in script.lines().filter(|l| l.contains(old)) {
+                    assert!(line.contains("0.5.1"), "{line}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn removed_controls_are_gone_and_parameter_ids_are_unique() {
+        let params = GendyParams::default();
+        let ids: Vec<_> = params
+            .param_map()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        for id in &ids {
+            assert!(!id.starts_with("ac-") && !id.starts_with("pe-") && id != "space");
+        }
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len());
+    }
 }
 nih_export_clap!(Gendy);
 nih_export_vst3!(Gendy);

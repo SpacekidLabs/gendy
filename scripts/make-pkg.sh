@@ -2,9 +2,11 @@
 # Builds a universal (Apple Silicon + Intel) macOS installer for GENDY:
 #   target/pkg/GENDY-<version>-universal.pkg
 # It installs only the plugins:
-#   /Library/Audio/Plug-Ins/VST3/GENDY.vst3
-#   /Library/Audio/Plug-Ins/CLAP/GENDY.clap
-# The standalone GENDY.app is left out on purpose (`cargo xtask bundle gendy --release`
+#   /Library/Audio/Plug-Ins/VST3/GENDY-1.vst3
+#   /Library/Audio/Plug-Ins/CLAP/GENDY-1.clap
+# These names, the package ID and the bundle ID differ from 0.5.1's (GENDY.vst3, GENDY.clap),
+# so installing never replaces it: old sessions need it.
+# The standalone GENDY-1.app is left out on purpose (`cargo xtask bundle gendy1 --release`
 # still builds it for development).
 #
 # Usage: scripts/make-pkg.sh [--skip-build]
@@ -18,7 +20,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NAME="GENDY"
-PKG_ID="audio.gendy.instrument.pkg"
+BUNDLE="GENDY-1"
+PKG_ID="audio.gendy.gendy-1.pkg"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 OUT_DIR="target/pkg"
 STAGE="$OUT_DIR/stage"
@@ -28,16 +31,16 @@ PKG_NAME="$NAME-$VERSION-universal.pkg"
 MIN_MACOS="11.0"
 
 if [[ "${1:-}" != "--skip-build" ]]; then
-  MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo xtask bundle-universal gendy --release --locked
+  MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo xtask bundle-universal gendy1 --release --locked
 fi
 
 rm -rf "$OUT_DIR"
 mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP" "$RES"
-cp -R "target/bundled/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/VST3/"
-cp -R "target/bundled/$NAME.clap" "$STAGE/Library/Audio/Plug-Ins/CLAP/"
+cp -R "target/bundled/$BUNDLE.vst3" "$STAGE/Library/Audio/Plug-Ins/VST3/"
+cp -R "target/bundled/$BUNDLE.clap" "$STAGE/Library/Audio/Plug-Ins/CLAP/"
 
-for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/CLAP/$NAME.clap"; do
-  bin="$bundle/Contents/MacOS/$NAME"
+for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$BUNDLE.vst3" "$STAGE/Library/Audio/Plug-Ins/CLAP/$BUNDLE.clap"; do
+  bin="$bundle/Contents/MacOS/$BUNDLE"
   # Both architectures must be present, or Intel (or Apple Silicon) users get a plugin that won't load.
   archs="$(lipo -archs "$bin")"
   [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "error: $bin has only: $archs (run without --skip-build)" >&2; exit 1; }

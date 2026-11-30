@@ -293,7 +293,6 @@ pub const EXPERIMENTAL_PRESET_NAMES: [&str; 6] = [
 pub fn experimental_preset(index: usize) -> Settings {
     let mut s = Settings::default();
     s.dual.enabled = true;
-    s.space = 0.18;
     match index {
         0 => {
             s.amplitude = 0.18;
@@ -375,7 +374,6 @@ pub fn experimental_preset(index: usize) -> Settings {
             s.attack = 0.5;
             s.release = 3.;
             s.tone = 4000.;
-            s.space = 0.4;
             s.dual.depth = 0.035;
             s.dual.correlation_amplitude = 0.85;
             s.dual.correlation_time = 0.9;
@@ -422,7 +420,6 @@ pub fn experimental_preset(index: usize) -> Settings {
             s.curve = 0.6;
             s.attack = 0.1;
             s.release = 1.2;
-            s.space = 0.3;
             s.dual.mode = Interaction::Pm;
             s.dual.depth = 0.025;
             s.dual.correlation_amplitude = 0.7;

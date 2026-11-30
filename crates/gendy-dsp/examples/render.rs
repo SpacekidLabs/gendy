@@ -1,5 +1,5 @@
 //! Render the exact plugin engine to a stereo 16-bit WAV, without an audio device.
-use gendy_dsp::{AcousticSettings, Distribution, Engine, Settings};
+use gendy_dsp::{Distribution, Engine, Settings};
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -27,31 +27,6 @@ fn main() -> std::io::Result<()> {
     file.write_all(&bytes.to_le_bytes())?;
     let mut engine = Engine::new(sr as f32);
     let mut s = Settings::default();
-    if std::env::args().any(|arg| arg == "--acoustic") {
-        s.acoustic = AcousticSettings {
-            enabled: true,
-            envelope: true,
-            decay: 0.5,
-            sustain: 0.18,
-            strike: 0.3,
-            body: 0.45,
-            damping: 0.25,
-            key_tone: 0.3,
-            key_decay: 0.2,
-            velocity_tone: 0.35,
-            velocity_strike: 0.2,
-            velocity_mutation: 0.2,
-            noise: 0.12,
-            drift_pitch: 3.,
-            drift_tone: 0.12,
-            drift_curve: 0.1,
-            key_timbre: 0.15,
-            articulation: 0.15,
-            color: 0.3,
-            drive: 0.2,
-            ..AcousticSettings::default()
-        };
-    }
     let start = Instant::now();
     let mut peak = 0f32;
     let mut energy = 0f64;
@@ -73,7 +48,6 @@ fn main() -> std::io::Result<()> {
             s.curve = 0.85;
             s.points = 16;
             s.tone = 10500.;
-            s.space = 0.48;
             s.distribution = Distribution::Gaussian;
             s.release = 1.8;
         }
@@ -93,7 +67,6 @@ fn main() -> std::io::Result<()> {
             s.points = 7;
             s.curve = 0.08;
             s.tone = 4200.;
-            s.space = 0.18;
             s.release = 0.35;
             s.distribution = Distribution::Cauchy;
             engine.note_on(0, 36, 0.9);

@@ -977,18 +977,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "gendy"
-version = "0.6.0"
+name = "gendy-dsp"
+version = "0.1.0"
+
+[[package]]
+name = "gendy1"
+version = "1.0.0"
 dependencies = [
  "cc",
  "gendy-dsp",
  "nih_plug",
  "nih_plug_egui",
 ]
-
-[[package]]
-name = "gendy-dsp"
-version = "0.1.0"
 
 [[package]]
 name = "gethostname"

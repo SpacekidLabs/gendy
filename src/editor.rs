@@ -1,4 +1,4 @@
-use crate::{GendyParams, Probability, Shared};
+use crate::{advanced::set as change, GendyParams, Probability, Shared};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui::*};
 use std::{
@@ -79,11 +79,6 @@ fn tinted_button(ui: &mut Ui, rect: Rect, label: &str, fill: Color32) -> Respons
 }
 pub(crate) fn button(ui: &mut Ui, rect: Rect, label: &str, active: bool) -> Response {
     tinted_button(ui, rect, label, if active { MINT } else { PANEL })
-}
-fn change<P: Param>(setter: &ParamSetter, p: &P, value: P::Plain) {
-    setter.begin_set_parameter(p);
-    setter.set_parameter(p, value);
-    setter.end_set_parameter(p);
 }
 pub(crate) fn knob<P: Param>(
     ui: &mut Ui,
@@ -216,7 +211,7 @@ const PRESETS: [&str; 11] = [
     "10   Broken Digital",
     "11   Living Oscillators",
 ];
-type Sound = (f32, f32, f32, i32, f32, f32, f32, f32, f32, Probability);
+type Sound = (f32, f32, f32, i32, f32, f32, f32, f32, Probability);
 fn preset_values(index: usize) -> Sound {
     if index >= 5 {
         let s = gendy_dsp::experimental_preset(index - 5);
@@ -232,7 +227,6 @@ fn preset_values(index: usize) -> Sound {
             s.points as i32,
             s.curve,
             s.tone,
-            s.space,
             s.attack,
             s.release,
             dist,
@@ -246,7 +240,6 @@ fn preset_values(index: usize) -> Sound {
             16,
             0.85,
             10500.,
-            0.48,
             0.008,
             1.8,
             Probability::Gaussian,
@@ -258,7 +251,6 @@ fn preset_values(index: usize) -> Sound {
             7,
             0.08,
             4200.,
-            0.18,
             0.004,
             0.35,
             Probability::Cauchy,
@@ -270,7 +262,6 @@ fn preset_values(index: usize) -> Sound {
             18,
             0.92,
             2400.,
-            0.72,
             1.2,
             3.8,
             Probability::Gaussian,
@@ -282,7 +273,6 @@ fn preset_values(index: usize) -> Sound {
             5,
             0.2,
             8200.,
-            0.3,
             0.006,
             0.65,
             Probability::Uniform,
@@ -294,7 +284,6 @@ fn preset_values(index: usize) -> Sound {
             12,
             0.55,
             6500.,
-            0.25,
             0.025,
             0.8,
             Probability::Uniform,
@@ -302,10 +291,7 @@ fn preset_values(index: usize) -> Sound {
     }
 }
 fn matching_preset(p: &GendyParams) -> Option<usize> {
-    if p.acoustic.enabled.value()
-        || p.advanced.pitch.enabled.value()
-        || p.advanced.synthesis.enabled.value()
-    {
+    if p.synthesis.enabled.value() {
         return None;
     }
     (0..PRESETS.len()).find(|&i| {
@@ -315,15 +301,14 @@ fn matching_preset(p: &GendyParams) -> Option<usize> {
         if i >= 5 && !p.dual.matches(&gendy_dsp::experimental_preset(i - 5).dual) {
             return false;
         }
-        let (a, t, r, n, c, tone, space, attack, release, dist) = preset_values(i);
-        let expected = [a, t, r, c, tone, space, attack, release, 0.7];
+        let (a, t, r, n, c, tone, attack, release, dist) = preset_values(i);
+        let expected = [a, t, r, c, tone, attack, release, 0.7];
         let actual = [
             p.amplitude.value(),
             p.time.value(),
             p.rate.value(),
             p.curve.value(),
             p.tone.value(),
-            p.space.value(),
             p.attack.value(),
             p.release.value(),
             p.width.value(),
@@ -337,21 +322,19 @@ fn matching_preset(p: &GendyParams) -> Option<usize> {
     })
 }
 fn preset(index: usize, p: &GendyParams, setter: &ParamSetter) {
-    let (a, t, r, n, c, tone, space, attack, release, dist) = preset_values(index);
+    let (a, t, r, n, c, tone, attack, release, dist) = preset_values(index);
     change(setter, &p.amplitude, a);
     change(setter, &p.time, t);
     change(setter, &p.rate, r);
     change(setter, &p.points, n);
     change(setter, &p.curve, c);
     change(setter, &p.tone, tone);
-    change(setter, &p.space, space);
     change(setter, &p.attack, attack);
     change(setter, &p.release, release);
     change(setter, &p.distribution, dist);
     change(setter, &p.freeze, false);
     change(setter, &p.width, 0.7);
-    p.acoustic.reset(setter);
-    p.advanced.reset(setter);
+    p.synthesis.reset(setter);
     p.dual.reset(setter);
     if index >= 5 {
         p.dual
@@ -450,8 +433,6 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
             if button(ui,rect(126.,88.,108.,34.),"ADVANCED",view.advanced).clicked() { view.advanced=true; view.dual=false; }
             if button(ui,rect(242.,88.,94.,34.),"DUAL",view.dual).clicked() { view.dual=true; view.advanced=false; }
             dotted_divider(ui,pt(355.,0.).x,pt(0.,88.).y,pt(0.,122.).y);
-            if button(ui,rect(375.,88.,146.,34.),if p.acoustic.enabled.value() { "ACOUSTIC ON" } else { "ACOUSTIC OFF" },p.acoustic.enabled.value())
-                .on_hover_text("Add a subtle acoustic blend. Customize it in Advanced.").clicked() { p.acoustic.toggle_enabled(setter); }
             if button(ui,rect(529.,88.,91.,34.),"POLY / 8",!p.mono.value()).clicked() { change(setter,&p.mono,false); }
             if button(ui,rect(628.,88.,88.,34.),"MONO",p.mono.value()).on_hover_text("Last-note priority with legato and glide. The drone remains independent.").clicked() { change(setter,&p.mono,true); }
             if button(ui,rect(724.,88.,101.,34.),"MTS-ESP",p.mts_esp.value()).on_hover_text("Follow the MTS-ESP tuning master. Turn off for standard 12-tone equal temperament.").clicked() { change(setter,&p.mts_esp,!p.mts_esp.value()); }
@@ -543,7 +524,6 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
                 knob(ui,setter,&p.points,pt(200.,467.),"Points",MINT,"Number of breakpoints in each waveform cycle.");
                 knob(ui,setter,&p.curve,pt(320.,467.),"Roundness",MINT,"Blend straight segments into smooth curves.");
                 knob(ui,setter,&p.tone,pt(440.,467.),"Tone",MINT,"Two-pole low-pass filter cutoff.");
-                knob(ui,setter,&p.space,pt(560.,467.),"Space",CORAL,"A dark, cross-fed stereo echo.");
                 knob(ui,setter,&p.attack,pt(680.,467.),"Attack",CORAL,"Time for a note to bloom.");
                 knob(ui,setter,&p.release,pt(800.,467.),"Release",CORAL,"Time for a note to fade by 60 dB.");
                 knob(ui,setter,&p.glide,pt(920.,467.),"Glide",if p.mono.value() { CORAL } else { PANEL },"Mono portamento: 0–2000 ms, linear in pitch. Also glides drone pitch changes in Mono mode.");

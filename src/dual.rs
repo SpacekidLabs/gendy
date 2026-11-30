@@ -1,8 +1,10 @@
 //! Dual oscillator host parameters and the compact Dual editor page.
-use crate::{acoustic::set, advanced::SynthesisParams, percent, Probability};
+use crate::{
+    advanced::{set, SynthesisParams},
+    percent, Probability,
+};
 use gendy_dsp::{Direction, DualSettings, Interaction, SecondOscillator};
 use nih_plug::prelude::*;
-use nih_plug::wrapper::state::ParamValue;
 use std::sync::Arc;
 
 #[derive(Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -375,158 +377,11 @@ impl DualParams {
             && a.second.distribution == d.second.distribution
             && a.second.synthesis == d.second.synthesis
     }
-    pub fn migrate(state: &mut PluginState) {
-        state
-            .params
-            .entry("du-on".into())
-            .or_insert(ParamValue::Bool(false));
-        state
-            .params
-            .entry("du-mode".into())
-            .or_insert(ParamValue::String("fm".into()));
-        state
-            .params
-            .entry("du-dir".into())
-            .or_insert(ParamValue::String("2to1".into()));
-        state
-            .params
-            .entry("du-depth".into())
-            .or_insert(ParamValue::F32(0.0));
-        state
-            .params
-            .entry("du-ca".into())
-            .or_insert(ParamValue::F32(0.0));
-        state
-            .params
-            .entry("du-ct".into())
-            .or_insert(ParamValue::F32(0.0));
-        state
-            .params
-            .entry("du-bw".into())
-            .or_insert(ParamValue::F32(4000f32.log2()));
-        state
-            .params
-            .entry("du-r1".into())
-            .or_insert(ParamValue::F32(1.0));
-        state
-            .params
-            .entry("du-r2".into())
-            .or_insert(ParamValue::F32(1.0));
-        state
-            .params
-            .entry("du-f1".into())
-            .or_insert(ParamValue::F32(0.0));
-        state
-            .params
-            .entry("du-f2".into())
-            .or_insert(ParamValue::F32(0.0));
-        state
-            .params
-            .entry("du-l1".into())
-            .or_insert(ParamValue::F32(1.0));
-        state
-            .params
-            .entry("du-l2".into())
-            .or_insert(ParamValue::F32(1.0));
-        state
-            .params
-            .entry("du-mix".into())
-            .or_insert(ParamValue::F32(0.5));
-        state
-            .params
-            .entry("du-fr1".into())
-            .or_insert(ParamValue::Bool(false));
-        state
-            .params
-            .entry("du-fr2".into())
-            .or_insert(ParamValue::Bool(false));
-        state
-            .params
-            .entry("du-a2".into())
-            .or_insert(ParamValue::F32(0.24));
-        state
-            .params
-            .entry("du-t2".into())
-            .or_insert(ParamValue::F32(0.18));
-        state
-            .params
-            .entry("du-e2".into())
-            .or_insert(ParamValue::F32(0.35));
-        state
-            .params
-            .entry("du-p2".into())
-            .or_insert(ParamValue::I32(12));
-        state
-            .params
-            .entry("du-c2".into())
-            .or_insert(ParamValue::F32(0.55));
-        state
-            .params
-            .entry("du-d2".into())
-            .or_insert(ParamValue::String("uniform".into()));
-        let defaults = Self::default();
-        for (id, ptr, _) in defaults
-            .param_map()
-            .into_iter()
-            .filter(|(id, _, _)| id.starts_with("o2_"))
-        {
-            // Pointers refer to the live local defaults object for this entire loop.
-            let value = unsafe {
-                match ptr {
-                    ParamPtr::FloatParam(p) => ParamValue::F32((*p).default_plain_value()),
-                    ParamPtr::IntParam(p) => ParamValue::I32((*p).default_plain_value()),
-                    ParamPtr::BoolParam(p) => ParamValue::Bool((*p).default_plain_value()),
-                    ParamPtr::EnumParam(p) => ParamValue::I32((*p).default_plain_value()),
-                }
-            };
-            state.params.entry(id).or_insert(value);
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
-    #[test]
-    fn old_states_get_all_dual_defaults_and_saved_dual_state_survives() {
-        let p = DualParams::default();
-        let mut state = PluginState {
-            version: "0.4.0".into(),
-            params: BTreeMap::new(),
-            fields: BTreeMap::new(),
-        };
-        DualParams::migrate(&mut state);
-        for (id, ptr, _) in p.param_map() {
-            let value = state
-                .params
-                .get(&id)
-                .unwrap_or_else(|| panic!("Missing {id}"));
-            // The pointers refer to p, which remains alive throughout this loop.
-            unsafe {
-                match (ptr, value) {
-                    (ParamPtr::FloatParam(p), ParamValue::F32(v)) => {
-                        assert_eq!(*v, (*p).default_plain_value(), "{id}")
-                    }
-                    (ParamPtr::IntParam(p), ParamValue::I32(v)) => {
-                        assert_eq!(*v, (*p).default_plain_value(), "{id}")
-                    }
-                    (ParamPtr::BoolParam(p), ParamValue::Bool(v)) => {
-                        assert_eq!(*v, (*p).default_plain_value(), "{id}")
-                    }
-                    (ParamPtr::EnumParam(_), ParamValue::I32(_) | ParamValue::String(_)) => (),
-                    _ => panic!("Wrong type for {id}"),
-                }
-            }
-        }
-        state.params.insert("du-on".into(), ParamValue::Bool(true));
-        state
-            .params
-            .insert("du-bw".into(), ParamValue::F32(0.5f32.log2()));
-        DualParams::migrate(&mut state);
-        assert!(matches!(state.params["du-on"], ParamValue::Bool(true)));
-        assert!(matches!(state.params["du-bw"], ParamValue::F32(-1.)));
-    }
     #[test]
     fn bandwidth_control_is_logarithmic_and_formats_as_hertz() {
         let p = DualParams::default();

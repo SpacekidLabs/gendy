@@ -1,8 +1,11 @@
 # Changelog
 
-## 0.6.0
+## 1.0.0 (not released)
+
+A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`GENDY-1`), so both can be installed and old sessions keep loading 0.5.1. (0.6.0 was never released.)
 
 - One installer for Apple Silicon and Intel Macs (VST3 and CLAP).
+- Removed: the Acoustic layer, the pitch envelope and the Space echo.
 
 ## 0.5.1
 
@@ -31,4 +34,4 @@
 
 - First version: eight voices, drone, mutation field and five factory presets.
 
-Sessions from older versions keep loading: parameter and plugin IDs haven't changed, and new options start off.
+Versions 0.1 to 0.5.1 share their parameter and plugin IDs, so a session from any of them loads in 0.5.1.

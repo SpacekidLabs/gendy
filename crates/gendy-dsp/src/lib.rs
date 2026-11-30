@@ -1,22 +1,16 @@
 //! Allocation-free, deterministic, pitch-normalized dynamic stochastic synthesis.
 use std::f32::consts::{FRAC_PI_2, TAU};
-mod acoustic;
 mod dual;
 pub use dual::{
     experimental_preset, Direction, DualSettings, Interaction, SecondOscillator,
     EXPERIMENTAL_PRESET_NAMES,
 };
 use dual::{DualVoice, OscSample, SharedDrive};
-mod pitch_envelope;
-mod synthesis;
-pub use acoustic::AcousticSettings;
-use acoustic::AcousticVoice;
-use pitch_envelope::PitchEnvelope;
 #[cfg(test)]
 mod advanced_tests;
 #[cfg(test)]
 mod dual_tests;
-pub use pitch_envelope::PitchEnvelopeSettings;
+mod synthesis;
 pub use synthesis::SynthesisSettings;
 pub const MAX_POINTS: usize = 24;
 pub const VOICES: usize = 8;
@@ -37,8 +31,6 @@ pub enum Distribution {
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub dual: DualSettings,
-    pub acoustic: AcousticSettings,
-    pub pitch_envelope: PitchEnvelopeSettings,
     pub synthesis: SynthesisSettings,
     pub amplitude: f32,
     pub time: f32,
@@ -46,7 +38,6 @@ pub struct Settings {
     pub points: usize,
     pub curve: f32,
     pub tone: f32,
-    pub space: f32,
     pub width: f32,
     pub attack: f32,
     pub release: f32,
@@ -59,8 +50,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             dual: DualSettings::default(),
-            acoustic: AcousticSettings::default(),
-            pitch_envelope: PitchEnvelopeSettings::default(),
             synthesis: SynthesisSettings::default(),
             amplitude: 0.24,
             time: 0.18,
@@ -68,7 +57,6 @@ impl Default for Settings {
             points: 12,
             curve: 0.55,
             tone: 6500.,
-            space: 0.25,
             width: 0.7,
             attack: 0.025,
             release: 0.8,
@@ -224,9 +212,7 @@ impl Oscillator {
         let mut amount = settings.rate * settings.rate * 0.65;
         // Random-walk variance is proportional to update count * step squared.
         // Compensate per-cycle steps to keep variance per second pitch-independent.
-        if (settings.acoustic.enabled && settings.acoustic.time_evolution)
-            || (settings.synthesis.enabled && settings.synthesis.time_evolution)
-        {
+        if settings.synthesis.enabled && settings.synthesis.time_evolution {
             amount *= (261.6256 / frequency.max(1.)).sqrt();
         }
         if settings.synthesis.enabled {
@@ -402,10 +388,7 @@ impl Oscillator {
     }
 }
 struct Voice {
-    acoustic: AcousticVoice,
-    pitch_envelope: PitchEnvelope,
     new_onset: bool,
-    was_enhanced: bool,
     oscillator: Oscillator,
     dual: DualVoice,
     was_dual: bool,
@@ -426,10 +409,7 @@ struct Voice {
 impl Voice {
     fn new(seed: u64) -> Self {
         Self {
-            acoustic: AcousticVoice::new(seed ^ 0xA529B713E2D449AF),
-            pitch_envelope: PitchEnvelope::default(),
             new_onset: false,
-            was_enhanced: false,
             oscillator: Oscillator::new(seed),
             dual: DualVoice::new(seed),
             was_dual: false,
@@ -449,8 +429,6 @@ impl Voice {
         }
     }
     fn start(&mut self, channel: u8, note: u8, velocity: f32, age: u64, legato: bool) {
-        self.acoustic.trigger(note, legato);
-        self.pitch_envelope.trigger(legato);
         self.new_onset = !legato;
         self.note = note;
         self.channel = channel;
@@ -493,21 +471,6 @@ impl Voice {
         if !self.active {
             return 0.;
         }
-        let pitch_factor = self.pitch_envelope.next(
-            sr,
-            self.held || self.sustained,
-            self.velocity,
-            &s.pitch_envelope,
-        );
-        let pitch = if pitch_factor == 1. {
-            pitch
-        } else {
-            pitch * pitch_factor
-        };
-        let enhanced = s.acoustic.active();
-        if enhanced && !self.was_enhanced {
-            self.acoustic.clear_filters();
-        }
         if self.new_onset && s.synthesis.enabled && s.synthesis.retrigger {
             self.oscillator
                 .restart(s.synthesis.seed, self.note, s.points);
@@ -526,87 +489,34 @@ impl Voice {
             }
         }
         self.was_dual = s.dual.enabled;
-        if enhanced && self.new_onset {
-            self.envelope = 0.;
-        }
         self.new_onset = false;
-        self.was_enhanced = enhanced;
-        let decay_scale = if enhanced {
-            AcousticVoice::decay_scale(self.frequency * pitch, &s.acoustic)
-        } else {
-            1.
-        };
-        self.acoustic.advance(sr, &s.acoustic, enhanced);
         if self.held || self.sustained {
-            if enhanced && self.acoustic.onset_pending(&s.acoustic) {
-                self.envelope = 0.;
-            } else if enhanced && s.acoustic.envelope && self.acoustic.attack_done {
-                let target = s.acoustic.sustain;
-                self.envelope = target
-                    + (self.envelope - target)
-                        * (-6.907755 / (s.acoustic.decay.max(0.005) * decay_scale * sr)).exp();
-            } else {
-                self.envelope = (self.envelope + 1. / (s.attack.max(0.002) * sr)).min(1.);
-                if self.envelope >= 1. {
-                    self.acoustic.attack_done = true;
-                }
-            }
+            self.envelope = (self.envelope + 1. / (s.attack.max(0.002) * sr)).min(1.);
         } else {
-            self.envelope *= (-6.907755 / (s.release.max(0.01) * decay_scale * sr)).exp();
+            self.envelope *= (-6.907755 / (s.release.max(0.01) * sr)).exp();
             if self.envelope < 0.00001 {
                 self.envelope = 0.;
-                if !enhanced || !self.acoustic.tail_active(&s.acoustic) {
-                    self.active = false;
-                    return 0.;
-                }
+                self.active = false;
+                return 0.;
             }
         }
         self.advance_pitch();
-        let mut signal = 0.;
-        if s.dual.enabled {
-            let hz = self.frequency * pitch;
+        let hz = self.frequency * pitch;
+        let signal = if s.dual.enabled {
             let mut first = *s;
             let mut second = *s;
             s.dual.second.apply(&mut second);
             first.freeze |= s.dual.freeze1;
-            let drifted = if enhanced {
-                for local in [&mut first, &mut second] {
-                    local.curve = self.acoustic.curve(local.curve, &s.acoustic);
-                    local.amplitude *= 1. + s.acoustic.velocity_mutation * self.velocity;
-                    local.time *= 1. + s.acoustic.velocity_mutation * self.velocity;
-                }
-                hz * self.acoustic.pitch(&s.acoustic)
-            } else {
-                hz
-            };
-            let raw = self
-                .dual
-                .sample(&mut self.oscillator, drifted, sr, &first, &second);
-            return if enhanced {
-                self.acoustic
-                    .process(raw, self.envelope, self.velocity, hz, sr, s)
-            } else {
-                raw * self.envelope * self.velocity
-            };
-        }
-        if enhanced {
-            let mut local = *s;
-            local.curve = self.acoustic.curve(s.curve, &s.acoustic);
-            local.amplitude *= 1. + s.acoustic.velocity_mutation * self.velocity;
-            local.time *= 1. + s.acoustic.velocity_mutation * self.velocity;
-            let hz = self.frequency * pitch;
-            let drifted = hz * self.acoustic.pitch(&s.acoustic);
-            for _ in 0..4 {
-                signal += self.oscillator.sample(drifted, sr * 4., &local);
-            }
-            self.acoustic
-                .process(signal * 0.25, self.envelope, self.velocity, hz, sr, s)
+            self.dual
+                .sample(&mut self.oscillator, hz, sr, &first, &second)
         } else {
+            let mut sum = 0.;
             for _ in 0..4 {
-                signal += self.oscillator.sample(self.frequency * pitch, sr * 4., s);
+                sum += self.oscillator.sample(hz, sr * 4., s);
             }
-            signal * 0.25 * self.envelope * self.velocity
-        }
+            sum * 0.25
+        };
+        signal * self.envelope * self.velocity
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -632,14 +542,10 @@ pub struct Engine {
     age: u64,
     sustain: [bool; 16],
     bends: [f32; 16],
-    delay_l: Vec<f32>,
-    delay_r: Vec<f32>,
-    delay_index: usize,
     lowpass: [f32; 2],
     lowpass2: [f32; 2],
     dc_x: [f32; 2],
     dc_y: [f32; 2],
-    feedback_low: [f32; 2],
     tone_coeff: f32,
     last_tone: f32,
     drone_on: bool,
@@ -657,14 +563,10 @@ impl Engine {
             age: 0,
             sustain: [false; 16],
             bends: [1.; 16],
-            delay_l: vec![0.; (sample_rate * 0.31) as usize + 1],
-            delay_r: vec![0.; (sample_rate * 0.43) as usize + 1],
-            delay_index: 0,
             lowpass: [0.; 2],
             lowpass2: [0.; 2],
             dc_x: [0.; 2],
             dc_y: [0.; 2],
-            feedback_low: [0.; 2],
             tone_coeff: 0.,
             last_tone: -1.,
             drone_on: false,
@@ -686,13 +588,10 @@ impl Engine {
         self.keys.fill(HeldNote::default());
         self.sustain.fill(false);
         self.bends.fill(1.);
-        self.delay_l.fill(0.);
-        self.delay_r.fill(0.);
         self.lowpass.fill(0.);
         self.lowpass2.fill(0.);
         self.dc_x.fill(0.);
         self.dc_y.fill(0.);
-        self.feedback_low.fill(0.);
         self.peak = 0.;
     }
     /// Mode changes rebuild held keys, so changing modes cannot leave stuck notes.
@@ -963,24 +862,13 @@ impl Engine {
         let drone = self.drone.sample(self.sample_rate, s, pitch) * 0.24;
         out[0] += drone * 0.707;
         out[1] += drone * 0.707;
-        let il = self.delay_index % self.delay_l.len();
-        let ir = self.delay_index % self.delay_r.len();
-        let delayed = [self.delay_l[il], self.delay_r[ir]];
-        for c in 0..2 {
-            let dc = out[c] - self.dc_x[c] + 0.995 * self.dc_y[c];
-            self.dc_x[c] = out[c];
+        for (c, out) in out.iter_mut().enumerate() {
+            let dc = *out - self.dc_x[c] + 0.995 * self.dc_y[c];
+            self.dc_x[c] = *out;
             self.dc_y[c] = dc;
             self.lowpass[c] += self.tone_coeff * (dc - self.lowpass[c]);
             self.lowpass2[c] += self.tone_coeff * (self.lowpass[c] - self.lowpass2[c]);
-            self.feedback_low[c] += 0.28 * (delayed[c] - self.feedback_low[c]);
-        }
-        self.delay_l[il] = self.lowpass2[0] + self.feedback_low[1] * 0.56;
-        self.delay_r[ir] = self.lowpass2[1] + self.feedback_low[0] * 0.56;
-        self.delay_index = self.delay_index.wrapping_add(1);
-        for c in 0..2 {
-            out[c] = ((self.lowpass2[c] * (1. - s.space * 0.3) + delayed[c] * s.space * 0.65)
-                * s.gain)
-                .tanh();
+            *out = (self.lowpass2[c] * s.gain).tanh();
         }
         self.peak = (self.peak * 0.9995).max(out[0].abs().max(out[1].abs()));
         out
@@ -1109,7 +997,6 @@ mod tests {
                 time: 1.,
                 rate: 1.,
                 points: 24,
-                space: 1.,
                 gain: 1.,
                 ..Settings::default()
             };
@@ -1135,7 +1022,6 @@ mod tests {
         let mut e = Engine::new(48000.);
         let s = Settings {
             release: 0.01,
-            space: 0.,
             ..Settings::default()
         };
         e.note_on(1, 60, 1.);
