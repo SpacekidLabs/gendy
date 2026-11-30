@@ -1,0 +1,398 @@
+//! User presets: one small JSON file per sound, in a folder of their own. Only the editor
+//! reads and writes them, never the audio thread.
+use crate::{sound::Value, GendyParams};
+use gendy_dsp::{factory_preset, Settings, FACTORY_NAMES};
+use nih_plug::prelude::*;
+use serde_json::{json, Map, Value as Json};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const EXTENSION: &str = "gendy";
+const FORMAT: &str = "gendy-preset";
+
+/// Which preset was chosen last. Saved with the session as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Factory(usize),
+    User(String),
+}
+impl Chosen {
+    pub fn parse(text: &str) -> Self {
+        match text.split_once(':') {
+            Some(("user", name)) => Self::User(name.to_owned()),
+            Some(("factory", number)) => {
+                let index = number.parse().unwrap_or(0);
+                Self::Factory(if index < FACTORY_NAMES.len() {
+                    index
+                } else {
+                    0
+                })
+            }
+            _ => Self::Factory(0),
+        }
+    }
+    pub fn text(&self) -> String {
+        match self {
+            Self::Factory(index) => format!("factory:{index}"),
+            Self::User(name) => format!("user:{name}"),
+        }
+    }
+    pub fn name(&self) -> String {
+        match self {
+            Self::Factory(index) => format!("{:02}   {}", index + 1, FACTORY_NAMES[*index]),
+            Self::User(name) => name.clone(),
+        }
+    }
+    /// The preset `by` places further in the menu: factory sounds, then your own.
+    pub fn step(&self, by: isize, names: &[String]) -> Self {
+        let all: Vec<Self> = (0..FACTORY_NAMES.len())
+            .map(Self::Factory)
+            .chain(names.iter().cloned().map(Self::User))
+            .collect();
+        match all.iter().position(|c| c == self) {
+            Some(at) => {
+                let len = all.len() as isize;
+                all[(at as isize + by).rem_euclid(len) as usize].clone()
+            }
+            None => Self::Factory(0),
+        }
+    }
+}
+
+/// The sound of a preset file, for these parameters. Parameters the file doesn't have get
+/// their default, and unknown ones are ignored, so files from other versions load.
+pub fn from_json(params: &GendyParams, json: &Json) -> Result<Vec<Value>, String> {
+    if json["format"] != FORMAT {
+        return Err("This is not a GENDY preset.".into());
+    }
+    let saved = json["params"]
+        .as_object()
+        .ok_or("This preset has no settings.")?;
+    let ids = params.param_map();
+    let mut values = params.sound(&Settings::default());
+    for value in &mut values {
+        let id = ids.iter().find(|(_, ptr, _)| *ptr == value.param);
+        if let Some(plain) = id.and_then(|(id, _, _)| saved.get(id)) {
+            if let Some(normalized) = value.parse(plain) {
+                value.normalized = normalized;
+            }
+        }
+    }
+    Ok(values)
+}
+pub fn to_json(params: &GendyParams, values: &[Value]) -> Json {
+    let ids = params.param_map();
+    let mut saved = Map::new();
+    for value in values {
+        if let Some((id, _, _)) = ids.iter().find(|(_, ptr, _)| *ptr == value.param) {
+            saved.insert(id.clone(), value.plain());
+        }
+    }
+    json!({
+        "format": FORMAT,
+        "gendy": env!("CARGO_PKG_VERSION"),
+        "params": saved,
+    })
+}
+
+/// A folder of preset files. The file name is the preset's name, so presets are shared by
+/// copying files.
+pub struct Bank {
+    folder: PathBuf,
+}
+impl Bank {
+    pub fn new(folder: PathBuf) -> Self {
+        Self { folder }
+    }
+    /// Apart from the plugin, so an update never touches it.
+    pub fn of_the_user() -> Self {
+        let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+        Self::new(if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/GENDY/Presets")
+        } else {
+            home.join(".local/share/GENDY/Presets")
+        })
+    }
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.join(format!("{name}.{EXTENSION}"))
+    }
+    /// A name that works as a file name everywhere.
+    pub fn check_name(name: &str) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Type a name.".into());
+        }
+        if name.chars().count() > 60 {
+            return Err("The name is too long.".into());
+        }
+        if name.starts_with('.')
+            || name
+                .chars()
+                .any(|c| c.is_control() || r#"/\:*?"<>|"#.contains(c))
+        {
+            return Err(r#"A name can't start with a dot or contain / \ : * ? " < > |"#.into());
+        }
+        Ok(name.to_owned())
+    }
+    /// Names, sorted. Empty when nothing has been saved yet.
+    pub fn names(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(&self.folder) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|e| e == EXTENSION) && path.is_file())
+            .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+            .filter(|name| Self::check_name(name).as_deref() == Ok(name))
+            .collect();
+        names.sort_by_key(|name| (name.to_lowercase(), name.clone()));
+        names
+    }
+    pub fn exists(&self, name: &str) -> bool {
+        self.path(name).exists()
+    }
+    /// Written next to its place and moved there, so a failure leaves the old file.
+    pub fn save(&self, name: &str, preset: &Json, replace: bool) -> Result<(), String> {
+        let name = Self::check_name(name)?;
+        if !replace && self.exists(&name) {
+            return Err("There is already a preset with this name.".into());
+        }
+        let write = || -> io::Result<()> {
+            fs::create_dir_all(&self.folder)?;
+            let draft = self
+                .folder
+                .join(format!(".{name}.{}.tmp", std::process::id()));
+            fs::write(&draft, serde_json::to_vec_pretty(preset)?)?;
+            fs::rename(&draft, self.path(&name)).inspect_err(|_| {
+                let _ = fs::remove_file(&draft);
+            })
+        };
+        write().map_err(|e| format!("Couldn't save: {e}"))
+    }
+    pub fn load(&self, name: &str) -> Result<Json, String> {
+        let name = Self::check_name(name)?;
+        let path = self.path(&name);
+        let read = || -> io::Result<Json> {
+            if fs::metadata(&path)?.len() > 1 << 20 {
+                return Err(io::Error::other("the file is too large"));
+            }
+            Ok(serde_json::from_slice(&fs::read(&path)?)?)
+        };
+        read().map_err(|e| format!("Couldn't load: {e}"))
+    }
+    pub fn rename(&self, from: &str, to: &str) -> Result<String, String> {
+        let from = Self::check_name(from)?;
+        let to = Self::check_name(to)?;
+        // Only the case may differ: on most Macs that is the same file.
+        if to.to_lowercase() != from.to_lowercase() && self.exists(&to) {
+            return Err("There is already a preset with this name.".into());
+        }
+        fs::rename(self.path(&from), self.path(&to))
+            .map_err(|e| format!("Couldn't rename: {e}"))?;
+        Ok(to)
+    }
+    pub fn delete(&self, name: &str) -> Result<(), String> {
+        let name = Self::check_name(name)?;
+        fs::remove_file(self.path(&name)).map_err(|e| format!("Couldn't delete: {e}"))
+    }
+    /// The values of a preset for these parameters.
+    pub fn values(&self, chosen: &Chosen, params: &GendyParams) -> Result<Vec<Value>, String> {
+        match chosen {
+            Chosen::Factory(index) => Ok(params.sound(&factory_preset(*index))),
+            Chosen::User(name) => from_json(params, &self.load(name)?),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sound;
+
+    /// A new folder in the system's temporary one, removed afterwards.
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(name: &str) -> (Self, Bank) {
+            let path =
+                std::env::temp_dir().join(format!("gendy-test-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            (Self(path.clone()), Bank::new(path.join("Presets")))
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    /// Far from every default.
+    fn wild(p: &GendyParams) -> Vec<Value> {
+        let mut values = p.sound(&factory_preset(7));
+        for (i, v) in values.iter_mut().enumerate() {
+            if matches!(v.param, ParamPtr::FloatParam(_)) {
+                v.normalized = (i as f32 * 0.618034).fract();
+            } else if matches!(v.param, ParamPtr::BoolParam(_)) {
+                v.normalized = (i % 2) as f32;
+            }
+        }
+        values
+    }
+    fn same(a: &[Value], b: &[Value]) -> bool {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(a, b)| a.param == b.param && (a.normalized - b.normalized).abs() < 1e-6)
+    }
+
+    #[test]
+    fn presets_save_load_rename_and_delete() {
+        let (_temp, bank) = Temp::new("life");
+        let p = GendyParams::default();
+        assert!(bank.names().is_empty());
+        let values = wild(&p);
+        bank.save("  Ünder Glass ", &to_json(&p, &values), false)
+            .unwrap();
+        bank.save("another", &to_json(&p, &p.sound(&factory_preset(2))), false)
+            .unwrap();
+        assert_eq!(bank.names(), ["another", "Ünder Glass"]);
+        let loaded = bank
+            .values(&Chosen::User("Ünder Glass".into()), &p)
+            .unwrap();
+        assert!(same(&values, &loaded));
+        // Nothing is replaced unless asked.
+        assert!(bank.save("another", &json!({}), false).is_err());
+        bank.save("another", &to_json(&p, &values), true).unwrap();
+        assert!(same(
+            &values,
+            &bank.values(&Chosen::User("another".into()), &p).unwrap()
+        ));
+        assert!(bank.rename("another", "Ünder Glass").is_err());
+        assert_eq!(bank.rename("another", "Another").unwrap(), "Another");
+        assert_eq!(bank.rename("Another", "third").unwrap(), "third");
+        assert!(bank.load("another").is_err());
+        bank.delete("third").unwrap();
+        assert!(bank.delete("third").is_err());
+        assert_eq!(bank.names(), ["Ünder Glass"]);
+        // No drafts stay behind.
+        assert_eq!(fs::read_dir(bank.folder()).unwrap().count(), 1);
+    }
+    #[test]
+    fn a_shared_file_works_under_its_file_name() {
+        let (_a, mine) = Temp::new("mine");
+        let (_b, theirs) = Temp::new("theirs");
+        let p = GendyParams::default();
+        let values = wild(&p);
+        mine.save("gift", &to_json(&p, &values), false).unwrap();
+        fs::create_dir_all(theirs.folder()).unwrap();
+        fs::copy(
+            mine.folder().join("gift.gendy"),
+            theirs.folder().join("from a friend.gendy"),
+        )
+        .unwrap();
+        let other = GendyParams::default();
+        let loaded = theirs
+            .values(&Chosen::User("from a friend".into()), &other)
+            .unwrap();
+        assert!(values
+            .iter()
+            .zip(&loaded)
+            .all(|(a, b)| (a.normalized - b.normalized).abs() < 1e-6));
+    }
+    #[test]
+    fn files_from_other_versions_load_with_defaults_and_limits() {
+        let p = GendyParams::default();
+        let file = json!({
+            "format": FORMAT,
+            "gendy": "9.0.0",
+            "params": {
+                "amplitude": 0.9,
+                "points": 400,
+                "time": "what",
+                "distribution": "henon",
+                "barriers": "unheard of",
+                "freeze": true,
+                "from the future": 3,
+                "gain": -36.0,
+            },
+        });
+        let loaded = from_json(&p, &file).unwrap();
+        let mut expected = Settings {
+            amplitude: 0.9,
+            points: 24,
+            freeze: true,
+            distribution: gendy_dsp::Distribution::Henon,
+            ..Settings::default()
+        };
+        assert!(same(&loaded, &p.sound(&expected)));
+        expected.freeze = false;
+        assert!(!same(&loaded, &p.sound(&expected)));
+        // The output level isn't part of a sound, whatever a file says.
+        assert!(loaded.iter().all(|v| v.param != p.gain.as_ptr()));
+        assert!(from_json(&p, &json!({"params": {}})).is_err());
+        assert!(from_json(&p, &json!({"format": FORMAT})).is_err());
+        assert!(from_json(&p, &json!([1, 2])).is_err());
+    }
+    #[test]
+    fn broken_files_and_bad_names_are_refused() {
+        let (_temp, bank) = Temp::new("bad");
+        fs::create_dir_all(bank.folder()).unwrap();
+        fs::write(bank.folder().join("broken.gendy"), b"{\"format\":").unwrap();
+        fs::write(bank.folder().join("notes.txt"), b"hello").unwrap();
+        fs::write(bank.folder().join("huge.gendy"), vec![b' '; 2 << 20]).unwrap();
+        fs::create_dir(bank.folder().join("folder.gendy")).unwrap();
+        assert_eq!(bank.names(), ["broken", "huge"]);
+        assert!(bank.load("broken").is_err() && bank.load("huge").is_err());
+        for name in ["", "  ", ".hidden", "../up", "a/b", "a:b", "x\ny"] {
+            assert!(bank.save(name, &json!({}), true).is_err(), "{name:?}");
+            assert!(bank.delete(name).is_err() && bank.load(name).is_err());
+            assert!(bank.rename("broken", name).is_err());
+        }
+        assert!(bank.save(&"x".repeat(61), &json!({}), true).is_err());
+    }
+    #[test]
+    fn the_chosen_preset_is_remembered_and_next_goes_on_from_it() {
+        let names: Vec<String> = ["a", "b"].map(String::from).into();
+        let last = FACTORY_NAMES.len() - 1;
+        for chosen in [Chosen::Factory(4), Chosen::User("my: own".into())] {
+            assert_eq!(Chosen::parse(&chosen.text()), chosen);
+        }
+        for text in ["", "factory:999", "factory:x", "nonsense"] {
+            assert_eq!(Chosen::parse(text), Chosen::Factory(0));
+        }
+        let next = |c: Chosen| c.step(1, &names);
+        assert_eq!(next(Chosen::Factory(3)), Chosen::Factory(4));
+        assert_eq!(next(Chosen::Factory(last)), Chosen::User("a".into()));
+        assert_eq!(next(Chosen::User("b".into())), Chosen::Factory(0));
+        assert_eq!(
+            Chosen::Factory(0).step(-1, &names),
+            Chosen::User("b".into())
+        );
+        assert_eq!(next(Chosen::User("gone".into())), Chosen::Factory(0));
+        // Saved with the session.
+        let a = GendyParams::default();
+        *a.preset.lock().unwrap() = Chosen::User("b".into()).text();
+        let b = GendyParams::default();
+        b.deserialize_fields(&a.serialize_fields());
+        assert_eq!(
+            Chosen::parse(&b.preset.lock().unwrap()),
+            Chosen::User("b".into())
+        );
+    }
+    #[test]
+    fn changed_means_different_from_the_chosen_preset() {
+        let p = GendyParams::default();
+        let (_temp, bank) = Temp::new("changed");
+        bank.save("mine", &to_json(&p, &sound::current(&p)), false)
+            .unwrap();
+        let mine = bank.values(&Chosen::User("mine".into()), &p).unwrap();
+        assert!(sound::matches(&mine));
+        let mut other = mine;
+        other[0].normalized += 0.01;
+        assert!(!sound::matches(&other));
+    }
+}

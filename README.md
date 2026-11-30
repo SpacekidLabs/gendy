@@ -64,6 +64,10 @@ Eight MIDI voices plus the independent drone. GENDY responds to the mod wheel (C
 
 In **ADVANCED → PLAYING**, choose how far the mod wheel moves the mutation, how much further hard notes walk than soft ones, and the bend range (0 to 24 semitones).
 
+### Presets
+
+The menu at the top lists the factory sounds, then your own. It shows the preset you chose, and whether you changed it since; choosing it again brings it back. **Save as…**, **Rename…** and **Delete…** are in the menu. Your presets are small files in `~/Library/Application Support/GENDY/Presets`, one per sound, which updates don't touch. Share them as files: **Open folder** shows them, and a file put there appears in the menu under its file name. A preset holds the settings, not the evolved wave.
+
 Loading a preset keeps your output level, transpose, drone, Mono, Glide, MTS-ESP, mod wheel, velocity and bend range settings.
 
 ### Mono and Glide
@@ -119,6 +123,7 @@ The **standalone app** isn't in the release. `cargo run --release --bin gendy1 -
 - `src/editor.rs`, `src/panels.rs`: the egui interface and factory presets
 - `src/advanced.rs`, `src/interact.rs`: the optional parameters
 - `src/sound.rs`: which parameters make up a sound
+- `src/presets.rs`, `src/browser.rs`: user presets and the preset menu
 - `src/tuning.rs`: thread-exclusive MTS-ESP client wrapper
 - `crates/gendy-dsp`: dependency-free engine, tests and the demo renderer
 - `tests/mts_runtime_fixture.cpp`: isolated MTS runtime for the integration test

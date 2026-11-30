@@ -1,5 +1,4 @@
-use crate::{advanced::set as change, sound, GendyParams, Limits, Probability, Shared, StartShape};
-use gendy_dsp::{factory_preset, FACTORY_NAMES};
+use crate::{advanced::set as change, GendyParams, Limits, Probability, Shared, StartShape};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui::*};
 use std::{
@@ -203,16 +202,6 @@ pub(crate) fn knob<P: Param>(
         "{hint}\nDrag or scroll to adjust · Shift for precision · Double-click to reset"
     ));
 }
-fn preset_name(index: usize) -> String {
-    format!("{:02}   {}", index + 1, FACTORY_NAMES[index])
-}
-fn matching_preset(p: &GendyParams) -> Option<usize> {
-    (0..FACTORY_NAMES.len()).find(|&i| sound::matches(&p.sound(&factory_preset(i))))
-}
-fn preset(index: usize, p: &GendyParams, setter: &ParamSetter, shared: &Shared) {
-    sound::apply(setter, &p.sound(&factory_preset(index)));
-    shared.restart.store(true, Ordering::Relaxed);
-}
 pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
     create_egui_editor(
         p.editor_state.clone(),
@@ -275,22 +264,7 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
             }
             mono(ui,pt(255.,30.),"A LIVING WAVEFORM",10.,INK);
             mono(ui,pt(255.,46.),"DYNAMIC STOCHASTIC SYNTHESIS",8.,INK);
-            let selected = matching_preset(&p);
-            if tinted_button(ui,rect(455.,28.,30.,32.),"◀",BG).on_hover_text("Previous factory preset").clicked() {
-                preset(selected.map(|i| (i + FACTORY_NAMES.len() - 1) % FACTORY_NAMES.len()).unwrap_or(0),&p,setter,&shared);
-            }
-            ui.scope_builder(UiBuilder::new().max_rect(rect(493.,28.,188.,32.)), |ui| {
-                ComboBox::from_id_salt("presets").width(188.).height(320.)
-                    .selected_text(RichText::new(selected.map(preset_name).unwrap_or("Custom waveform".into())).strong())
-                    .show_ui(ui, |ui| {
-                        for i in 0..FACTORY_NAMES.len() {
-                            if ui.selectable_label(selected == Some(i), preset_name(i)).clicked() { preset(i, &p, setter, &shared); }
-                        }
-                    });
-            });
-            if tinted_button(ui,rect(689.,28.,30.,32.),"▶",BG).on_hover_text("Next factory preset").clicked() {
-                preset(selected.map(|i| (i + 1) % FACTORY_NAMES.len()).unwrap_or(0),&p,setter,&shared);
-            }
+            view.browser.menu(ui,&p,setter,&shared,[rect(455.,28.,30.,32.),rect(493.,28.,188.,32.),rect(689.,28.,30.,32.)]);
             if tinted_button(ui,rect(733.,28.,74.,32.),"FREEZE",if p.freeze.value() { MINT } else { PINK })
                 .on_hover_text("Hold the waveform's current shape. Notes and envelopes keep playing.").clicked() {
                 change(setter,&p.freeze,!p.freeze.value());

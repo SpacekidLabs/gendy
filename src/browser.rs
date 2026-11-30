@@ -1,0 +1,287 @@
+//! The preset menu: factory sounds, your own, and what you can do with them.
+use crate::{
+    editor::{button, CORAL},
+    presets::{to_json, Bank, Chosen},
+    sound::{self, Value},
+    GendyParams, Shared,
+};
+use gendy_dsp::FACTORY_NAMES;
+use nih_plug::prelude::*;
+use nih_plug_egui::egui::*;
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
+
+enum Dialog {
+    Save(String),
+    Rename(String, String),
+    Delete(String),
+}
+pub struct Browser {
+    bank: Bank,
+    names: Vec<String>,
+    listed: Option<Instant>,
+    /// The values of the preset chosen last, to tell whether the sound was changed.
+    reference: Option<(Chosen, Option<Vec<Value>>)>,
+    dialog: Option<Dialog>,
+    message: String,
+}
+impl Default for Browser {
+    fn default() -> Self {
+        Self {
+            bank: Bank::of_the_user(),
+            names: Vec::new(),
+            listed: None,
+            reference: None,
+            dialog: None,
+            message: String::new(),
+        }
+    }
+}
+impl Browser {
+    fn refresh(&mut self) {
+        self.names = self.bank.names();
+        self.listed = Some(Instant::now());
+    }
+    fn chosen(p: &GendyParams) -> Chosen {
+        p.preset
+            .lock()
+            .map_or(Chosen::Factory(0), |text| Chosen::parse(&text))
+    }
+    fn remember(&mut self, p: &GendyParams, chosen: Chosen) {
+        if let Ok(mut text) = p.preset.lock() {
+            *text = chosen.text();
+        }
+        self.reference = None;
+    }
+    pub fn choose(
+        &mut self,
+        chosen: Chosen,
+        p: &GendyParams,
+        setter: &ParamSetter,
+        shared: &Shared,
+    ) {
+        match self.bank.values(&chosen, p) {
+            Ok(values) => {
+                sound::apply(setter, &values);
+                shared.restart.store(true, Ordering::Relaxed);
+                self.remember(p, chosen);
+                self.message.clear();
+            }
+            Err(message) => self.message = message,
+        }
+    }
+    fn label(&mut self, p: &GendyParams) -> String {
+        let chosen = Self::chosen(p);
+        if self.reference.as_ref().map(|(c, _)| c) != Some(&chosen) {
+            self.reference = Some((chosen.clone(), self.bank.values(&chosen, p).ok()));
+        }
+        match &self.reference {
+            Some((_, Some(values))) if sound::matches(values) => chosen.name(),
+            Some((_, None)) => format!("{} (no file)", chosen.name()),
+            _ => format!("{} (changed)", chosen.name()),
+        }
+    }
+    /// The menu between the two arrows.
+    pub fn menu(
+        &mut self,
+        ui: &mut Ui,
+        p: &GendyParams,
+        setter: &ParamSetter,
+        shared: &Shared,
+        [back, menu, next]: [Rect; 3],
+    ) {
+        if self.listed.is_none() {
+            self.refresh();
+        }
+        for (r, label, by, hint) in [
+            (back, "◀", -1, "Previous preset"),
+            (next, "▶", 1, "Next preset"),
+        ] {
+            if button(ui, r, label, false).on_hover_text(hint).clicked() {
+                self.refresh();
+                let chosen = Self::chosen(p).step(by, &self.names);
+                self.choose(chosen, p, setter, shared);
+            }
+        }
+        let label = self.label(p);
+        let chosen = Self::chosen(p);
+        ui.scope_builder(UiBuilder::new().max_rect(menu), |ui| {
+            ComboBox::from_id_salt("presets")
+                .width(menu.width())
+                .height(420.)
+                .truncate()
+                .selected_text(RichText::new(label).strong())
+                .show_ui(ui, |ui| {
+                    self.entries(ui, p, setter, shared, &chosen);
+                });
+        });
+        self.dialog(ui, p);
+    }
+    fn entries(
+        &mut self,
+        ui: &mut Ui,
+        p: &GendyParams,
+        setter: &ParamSetter,
+        shared: &Shared,
+        chosen: &Chosen,
+    ) {
+        // Files may have been added while the menu was closed.
+        if self
+            .listed
+            .is_none_or(|at| at.elapsed() > Duration::from_secs(1))
+        {
+            self.refresh();
+        }
+        let mut pick = None;
+        for i in 0..FACTORY_NAMES.len() {
+            let entry = Chosen::Factory(i);
+            if ui
+                .selectable_label(*chosen == entry, entry.name())
+                .clicked()
+            {
+                pick = Some(entry);
+            }
+        }
+        ui.separator();
+        for name in &self.names {
+            let entry = Chosen::User(name.clone());
+            if ui.selectable_label(*chosen == entry, name).clicked() {
+                pick = Some(entry);
+            }
+        }
+        if !self.names.is_empty() {
+            ui.separator();
+        }
+        if let Some(entry) = pick {
+            self.choose(entry, p, setter, shared);
+        }
+        if ui.selectable_label(false, "Save as…").clicked() {
+            let name = match chosen {
+                Chosen::User(name) => name.clone(),
+                Chosen::Factory(_) => String::new(),
+            };
+            self.open(Dialog::Save(name));
+        }
+        if let Chosen::User(name) = chosen {
+            if ui.selectable_label(false, "Rename…").clicked() {
+                self.open(Dialog::Rename(name.clone(), name.clone()));
+            }
+            if ui.selectable_label(false, "Delete…").clicked() {
+                self.open(Dialog::Delete(name.clone()));
+            }
+        }
+        if ui.selectable_label(false, "Open folder").clicked() {
+            self.open_folder();
+        }
+    }
+    fn open(&mut self, dialog: Dialog) {
+        self.message.clear();
+        self.dialog = Some(dialog);
+    }
+    fn open_folder(&mut self) {
+        let folder = self.bank.folder();
+        let command = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let opened = std::fs::create_dir_all(folder)
+            .and_then(|()| std::process::Command::new(command).arg(folder).status());
+        if opened.is_err() {
+            self.message = format!("Couldn't open {}", folder.display());
+        }
+    }
+    fn dialog(&mut self, ui: &mut Ui, p: &GendyParams) {
+        if self.dialog.is_none() && self.message.is_empty() {
+            return;
+        }
+        let mut dialog = self.dialog.take();
+        let title = match &dialog {
+            Some(Dialog::Save(_)) => "Save preset",
+            Some(Dialog::Rename(..)) => "Rename preset",
+            Some(Dialog::Delete(_)) => "Delete preset",
+            None => "Presets",
+        };
+        let (mut accept, mut cancel) = (false, false);
+        Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0., -80.))
+            .show(ui.ctx(), |ui| {
+                let label = match &mut dialog {
+                    Some(Dialog::Save(name) | Dialog::Rename(_, name)) => {
+                        let field = ui.text_edit_singleline(name);
+                        if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            accept = true;
+                        } else if !field.has_focus() && name.is_empty() {
+                            field.request_focus();
+                        }
+                        // Enter never replaces a file without this being read first.
+                        if title == "Save preset" && self.bank.exists(name.trim()) {
+                            "Replace"
+                        } else if title == "Save preset" {
+                            "Save"
+                        } else {
+                            "Rename"
+                        }
+                    }
+                    Some(Dialog::Delete(name)) => {
+                        ui.label(format!("Delete “{name}”? This can't be undone."));
+                        "Delete"
+                    }
+                    None => "OK",
+                };
+                if !self.message.is_empty() {
+                    ui.colored_label(CORAL.gamma_multiply(0.6), &self.message);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(label).clicked() {
+                        accept = true;
+                    } else if accept && label == "Replace" {
+                        accept = false;
+                        self.message = "There is already a preset with this name.".into();
+                    }
+                    if dialog.is_some() && ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel || (accept && dialog.is_none()) {
+            self.message.clear();
+            return;
+        }
+        if !accept {
+            self.dialog = dialog;
+            return;
+        }
+        let result = match dialog.as_ref() {
+            Some(Dialog::Save(name)) => self.save(name, p),
+            Some(Dialog::Rename(from, to)) => self.bank.rename(from, to).map(|name| {
+                self.remember(p, Chosen::User(name));
+            }),
+            Some(Dialog::Delete(name)) => self.bank.delete(name).map(|()| {
+                // The sound stays; it just has no preset of its own any more.
+                self.remember(p, Chosen::Factory(0));
+            }),
+            None => Ok(()),
+        };
+        self.refresh();
+        match result {
+            Ok(()) => self.message.clear(),
+            Err(message) => {
+                self.message = message;
+                self.dialog = dialog;
+            }
+        }
+    }
+    fn save(&mut self, name: &str, p: &GendyParams) -> Result<(), String> {
+        let name = Bank::check_name(name)?;
+        // The dialog's button said so if this replaces a file.
+        self.bank
+            .save(&name, &to_json(p, &sound::current(p)), true)?;
+        self.remember(p, Chosen::User(name));
+        Ok(())
+    }
+}

@@ -10,6 +10,7 @@ What has been checked, and what hasn't. CI runs the automatic part on every push
 - **Clicks.** Restrike, legato, voice steal, mode switch and retrigger: the largest sample step at the event stays near the waveform's own, at 60 phases.
 - **Aliasing.** An extreme frozen shape with straight segments: at C6 and C7, what isn't on a harmonic stays 70 dB below the harmonics (below 20 kHz, 48 kHz).
 - **Behaviour.** Seeded evolution, freeze, sustain, mono priority, legato, glide timing, mutation timing.
+- **Presets.** Saving, loading, renaming, deleting and sharing, in temporary folders; files from other versions and broken files; one host gesture per parameter.
 - **Identity.** The plugin IDs, bundle names and package names differ from 0.5.1's.
 - **MTS-ESP.** `scripts/test-mts-integration.sh` connects the vendored client to a substitute runtime: global and per-channel tuning, note filtering, live retuning, bypass, disconnecting, several instances. The substitute exists only in the test process; an installed runtime or an active master is never touched.
 - **pluginval** at strictness level 5 on the VST3: audio processing, automation, state and buses. The editor tests are skipped there; they last passed by hand on 0.5 (Apple Silicon, 2026-10-08).

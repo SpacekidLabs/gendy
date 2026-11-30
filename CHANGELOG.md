@@ -15,6 +15,7 @@ A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`G
 - The mod wheel moves the mutation, harder notes can walk further, and the bend range is adjustable.
 - Starting shapes (sine, triangle, saw, pulse, random, noise) and a Reset that can be automated.
 - Dual is now Interact: one amount and a mode (FM, PM or phase distortion).
+- User presets: save, rename, delete and share them as files. The menu remembers the chosen preset and shows whether it was changed.
 
 ## 0.5.1
 

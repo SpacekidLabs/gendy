@@ -3,13 +3,15 @@ use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 mod advanced;
+mod browser;
 mod drone;
 mod editor;
 mod interact;
 mod panels;
+mod presets;
 mod sound;
 mod tuning;
 
@@ -139,6 +141,9 @@ pub struct GendyParams {
     pub editor_state: Arc<EguiState>,
     #[persist = "drone-pitch"]
     pub drone_pitch: drone::DronePitch,
+    /// The preset chosen last: see `presets::Chosen`. The audio thread never locks it.
+    #[persist = "preset"]
+    pub preset: Mutex<String>,
     #[id = "mono"]
     pub mono: BoolParam,
     #[id = "glide"]
@@ -200,6 +205,7 @@ impl Default for GendyParams {
         Self {
             editor_state: EguiState::from_size(1000, 700),
             drone_pitch: drone::DronePitch::default(),
+            preset: Mutex::new(presets::Chosen::Factory(0).text()),
             mono: BoolParam::new("Monophonic", false),
             glide: FloatParam::new(
                 "Glide",

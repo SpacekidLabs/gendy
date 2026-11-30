@@ -13,6 +13,7 @@ pub struct EditorView {
     pub advanced: bool,
     pub interact: bool,
     pub resetting: bool,
+    pub browser: crate::browser::Browser,
     section: usize,
     stochastic_page: [usize; 2],
 }

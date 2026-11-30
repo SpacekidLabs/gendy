@@ -6,22 +6,67 @@ use crate::{
 };
 use gendy_dsp::{Settings, SynthesisSettings};
 use nih_plug::prelude::*;
+use serde_json::{json, Value as Json};
 
 /// A parameter and a normalized value for it.
-pub type Value = (ParamPtr, f32);
+#[derive(Clone, Copy)]
+pub struct Value {
+    pub param: ParamPtr,
+    pub normalized: f32,
+    /// Stable names of an enum's choices.
+    choices: Option<&'static [&'static str]>,
+}
+// The pointers are only followed on the editor's thread, which keeps the parameters alive.
+unsafe impl Send for Value {}
+unsafe impl Sync for Value {}
+impl Value {
+    /// The value as it is written to a preset.
+    pub fn plain(&self) -> Json {
+        let plain = unsafe { self.param.preview_plain(self.normalized) };
+        match (self.param, self.choices) {
+            (ParamPtr::BoolParam(_), _) => json!(plain >= 0.5),
+            (ParamPtr::IntParam(_), _) => json!(plain.round() as i32),
+            (_, Some(choices)) => json!(choices[(plain.round() as usize).min(choices.len() - 1)]),
+            _ => json!(plain),
+        }
+    }
+    /// The normalized value for one from a preset, if it makes sense for this parameter.
+    pub fn parse(&self, plain: &Json) -> Option<f32> {
+        let plain = match (self.param, self.choices) {
+            (ParamPtr::BoolParam(_), _) => f32::from(u8::from(plain.as_bool()?)),
+            (_, Some(choices)) => {
+                let id = plain.as_str()?;
+                choices.iter().position(|choice| *choice == id)? as f32
+            }
+            _ => plain.as_f64()? as f32,
+        };
+        let normalized = unsafe { self.param.preview_normalized(plain) };
+        normalized.is_finite().then(|| normalized.clamp(0., 1.))
+    }
+}
 
 fn of<P: Param>(p: &P, plain: P::Plain) -> Value {
-    (p.as_ptr(), p.preview_normalized(plain))
+    Value {
+        param: p.as_ptr(),
+        normalized: p.preview_normalized(plain),
+        choices: None,
+    }
+}
+fn choice<E: Enum + PartialEq + 'static>(p: &EnumParam<E>, plain: E) -> Value {
+    Value {
+        choices: E::ids(),
+        ..of(p, plain)
+    }
 }
 fn synthesis(p: &SynthesisParams, s: &SynthesisSettings) -> Vec<Value> {
     vec![
         of(&p.enabled, s.enabled),
         of(&p.separate_distributions, s.separate_distributions),
-        of(
+        choice(
             &p.amplitude_distribution,
             Probability::from_dsp(s.amplitude_distribution),
         ),
-        of(
+        choice(
             &p.time_distribution,
             Probability::from_dsp(s.time_distribution),
         ),
@@ -59,18 +104,18 @@ impl GendyParams {
             of(&self.attack, s.attack),
             of(&self.release, s.release),
             of(&self.freeze, s.freeze),
-            of(&self.distribution, Probability::from_dsp(s.distribution)),
-            of(&self.barriers, Limits::from_dsp(s.barrier)),
-            of(&self.shape, StartShape::from_dsp(s.shape)),
+            choice(&self.distribution, Probability::from_dsp(s.distribution)),
+            choice(&self.barriers, Limits::from_dsp(s.barrier)),
+            choice(&self.shape, StartShape::from_dsp(s.shape)),
             of(&self.interact.amount, s.interact.amount),
-            of(&self.interact.mode, Mode::from_dsp(s.interact.mode)),
+            choice(&self.interact.mode, Mode::from_dsp(s.interact.mode)),
             of(&self.interact.freeze, second.freeze),
             of(&self.interact.amplitude, second.amplitude),
             of(&self.interact.time, second.time),
             of(&self.interact.rate, second.rate),
             of(&self.interact.points, second.points as i32),
             of(&self.interact.curve, second.curve),
-            of(
+            choice(
                 &self.interact.distribution,
                 Probability::from_dsp(second.distribution),
             ),
@@ -82,23 +127,34 @@ impl GendyParams {
 }
 /// Set them all, each as one gesture the host can record.
 pub fn apply(setter: &ParamSetter, values: &[Value]) {
-    for &(param, value) in values {
+    for &Value {
+        param, normalized, ..
+    } in values
+    {
         // The pointers come from the live parameters the setter belongs to.
         unsafe {
             setter.raw_context.raw_begin_set_parameter(param);
             setter
                 .raw_context
-                .raw_set_parameter_normalized(param, value);
+                .raw_set_parameter_normalized(param, normalized);
             setter.raw_context.raw_end_set_parameter(param);
         }
     }
 }
 /// Whether the parameters have these values now.
 pub fn matches(values: &[Value]) -> bool {
-    values.iter().all(|&(param, value)| {
-        let now = unsafe { param.unmodulated_normalized_value() };
-        (now - value).abs() < 1e-5
+    values.iter().all(|v| {
+        let now = unsafe { v.param.unmodulated_normalized_value() };
+        (now - v.normalized).abs() < 1e-5
     })
+}
+/// The sound as it is now.
+pub fn current(p: &GendyParams) -> Vec<Value> {
+    let mut values = p.sound(&Settings::default());
+    for v in &mut values {
+        v.normalized = unsafe { v.param.unmodulated_normalized_value() };
+    }
+    values
 }
 
 #[cfg(test)]
@@ -162,7 +218,7 @@ pub(crate) mod tests {
         let sound: Vec<usize> = p
             .sound(&Settings::default())
             .iter()
-            .map(|(p, _)| id(*p))
+            .map(|v| id(v.param))
             .collect();
         let others: Vec<String> = p
             .param_map()
