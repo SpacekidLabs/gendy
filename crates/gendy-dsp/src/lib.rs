@@ -26,7 +26,11 @@ mod click_tests;
 mod controller_tests;
 #[cfg(test)]
 mod dual_tests;
+mod shape;
+#[cfg(test)]
+mod shape_tests;
 mod synthesis;
+pub use shape::Shape;
 pub use synthesis::SynthesisSettings;
 pub const MAX_POINTS: usize = 24;
 pub const VOICES: usize = 8;
@@ -103,6 +107,8 @@ pub struct Settings {
     pub freeze: bool,
     pub distribution: Distribution,
     pub barrier: Barrier,
+    /// Where a retriggered note starts; `Engine::restart_shapes` restarts the others.
+    pub shape: Shape,
     /// How far the mod wheel moves the mutation (0..=1).
     pub wheel_mutation: f32,
     /// How much harder notes walk further than soft ones (0..=1).
@@ -129,6 +135,7 @@ impl Default for Settings {
             freeze: false,
             distribution: Distribution::Uniform,
             barrier: Barrier::Reflect,
+            shape: Shape::Sine,
             wheel_mutation: 1.,
             velocity_mutation: 0.,
             bend_range: 2.,
@@ -193,6 +200,8 @@ pub struct Oscillator {
     last: f32,
     jump: f32,
     glue: bool,
+    /// A shape to start over from at the next cycle, and the seed of a random one.
+    pending: Option<(Shape, u64)>,
 }
 /// One oversampled step. `audio` has band-limited corners; `centered` is the modulator.
 pub(crate) struct OscSample {
@@ -231,16 +240,15 @@ impl Oscillator {
             last: 0.,
             jump: 0.,
             glue: false,
+            pending: None,
         };
-        result.initialize(12);
+        result.initialize(12, Shape::Sine, 1);
         result
     }
-    fn initialize(&mut self, count: usize) {
-        self.count = count;
-        for i in 0..count {
-            self.amplitudes[i] = (i as f32 / count as f32 * TAU).sin() * 0.75;
-            self.durations[i] = 1.;
-        }
+    fn initialize(&mut self, count: usize, shape: Shape, seed: u64) {
+        self.count = count.clamp(3, MAX_POINTS);
+        self.pending = None;
+        shape.points(self.count, seed, &mut self.amplitudes, &mut self.durations);
         self.normalize();
         self.old = self.amplitudes;
         self.old_edges = self.edges;
@@ -282,7 +290,7 @@ impl Oscillator {
         self.normalize();
     }
     /// Start over. With `smooth`, the output slides there from where it was.
-    fn restart(&mut self, seed: u32, note: u8, count: usize, smooth: bool) {
+    fn restart(&mut self, seed: u32, note: u8, count: usize, shape: Shape, smooth: bool) {
         self.glue = smooth;
         let seed = (seed as u64).wrapping_mul(0x9e3779b97f4a7c15)
             ^ (note as u64 + 1).wrapping_mul(0xA71391F281CA39);
@@ -293,7 +301,7 @@ impl Oscillator {
         self.chaos.iter_mut().for_each(Chaos::restart);
         self.phase = 0.;
         self.evolution_index = 0;
-        self.initialize(count.clamp(3, MAX_POINTS));
+        self.initialize(count, shape, seed);
         self.segments = [0; 2];
     }
     fn step(
@@ -320,6 +328,14 @@ impl Oscillator {
         self.old = self.amplitudes;
         self.old_edges = self.edges;
         self.old_mean = self.mean;
+        if let Some((shape, seed)) = self.pending.take() {
+            // The morph of this cycle leads there, also while frozen.
+            shape.points(self.count, seed, &mut self.amplitudes, &mut self.durations);
+            self.amplitude_steps.fill(0.);
+            self.time_steps.fill(0.);
+            self.normalize();
+            return;
+        }
         if settings.freeze {
             return;
         }
@@ -688,6 +704,20 @@ impl Voice {
         self.age = age;
         // Frequency is assigned separately, from the tuning provider.
     }
+    /// Start over from a shape: within a cycle if the voice sounds, else at once.
+    fn restart_shape(&mut self, shape: Shape, points: usize, seed: u64) {
+        let seeds = [seed, seed ^ 0x71D629A38BEF405D];
+        for (oscillator, seed) in [&mut self.oscillator, &mut self.dual.oscillator]
+            .into_iter()
+            .zip(seeds)
+        {
+            if self.active {
+                oscillator.pending = Some((shape, seed));
+            } else {
+                oscillator.initialize(points, shape, seed);
+            }
+        }
+    }
     /// Put the voice where it belongs at once, unless it is already sounding elsewhere.
     fn center(&mut self) {
         self.pan = 0.5;
@@ -766,7 +796,7 @@ impl Voice {
         self.advance_level(sr, s.attack);
         if self.new_onset && s.synthesis.enabled && s.synthesis.retrigger {
             self.oscillator
-                .restart(s.synthesis.seed, self.note, s.points, self.restart);
+                .restart(s.synthesis.seed, self.note, s.points, s.shape, self.restart);
             self.oscillator.seed_setting = s.synthesis.seed;
         }
         if s.dual.enabled {
@@ -779,6 +809,7 @@ impl Voice {
                     second.synthesis.seed,
                     self.note,
                     second.points,
+                    s.shape,
                     self.restart,
                 );
                 self.dual.oscillator.seed_setting = second.synthesis.seed;
@@ -901,6 +932,8 @@ pub struct Engine {
     tone_coeff: f32,
     last_tone: f32,
     drone_on: bool,
+    /// Resets so far, the seed of the random shapes.
+    resets: u64,
     pub peak: f32,
 }
 impl Engine {
@@ -926,6 +959,7 @@ impl Engine {
             tone_coeff: 0.,
             last_tone: -1.,
             drone_on: false,
+            resets: 0,
             peak: 0.,
         }
     }
@@ -1231,6 +1265,14 @@ impl Engine {
             self.drone.held = false;
         }
         self.drone_on = on;
+    }
+    /// Every voice and the drone start over from `shape`, then evolve from there.
+    pub fn restart_shapes(&mut self, shape: Shape, points: usize) {
+        self.resets += 1;
+        let seed = self.resets.wrapping_mul(0x9e3779b97f4a7c15);
+        for v in self.voices.iter_mut().chain([&mut self.drone]) {
+            v.restart_shape(shape, points, seed);
+        }
     }
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count() + usize::from(self.drone.active)

@@ -1,4 +1,4 @@
-use crate::{advanced::set as change, GendyParams, Limits, Probability, Shared};
+use crate::{advanced::set as change, GendyParams, Limits, Probability, Shared, StartShape};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui::*};
 use std::{
@@ -296,6 +296,7 @@ fn matching_preset(p: &GendyParams) -> Option<usize> {
     (0..PRESETS.len()).find(|&i| {
         if p.freeze.value()
             || p.barriers.value() != Limits::Reflect
+            || p.shape.value() != StartShape::Sine
             || p.dual.enabled.value() != (i >= 5)
         {
             return false;
@@ -323,7 +324,7 @@ fn matching_preset(p: &GendyParams) -> Option<usize> {
                 .all(|(x, y)| (x - y).abs() < 0.00001 * x.abs().max(1.))
     })
 }
-fn preset(index: usize, p: &GendyParams, setter: &ParamSetter) {
+fn preset(index: usize, p: &GendyParams, setter: &ParamSetter, shared: &Shared) {
     let (a, t, r, n, c, tone, attack, release, dist) = preset_values(index);
     change(setter, &p.amplitude, a);
     change(setter, &p.time, t);
@@ -335,6 +336,8 @@ fn preset(index: usize, p: &GendyParams, setter: &ParamSetter) {
     change(setter, &p.release, release);
     change(setter, &p.distribution, dist);
     change(setter, &p.barriers, Limits::Reflect);
+    change(setter, &p.shape, StartShape::Sine);
+    shared.restart.store(true, Ordering::Relaxed);
     change(setter, &p.freeze, false);
     change(setter, &p.width, 0.7);
     p.synthesis.reset(setter);
@@ -408,19 +411,19 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
             mono(ui,pt(255.,46.),"DYNAMIC STOCHASTIC SYNTHESIS",8.,INK);
             let selected = matching_preset(&p);
             if tinted_button(ui,rect(455.,28.,30.,32.),"◀",BG).on_hover_text("Previous factory preset").clicked() {
-                preset(selected.map(|i| (i + PRESETS.len() - 1) % PRESETS.len()).unwrap_or(0),&p,setter);
+                preset(selected.map(|i| (i + PRESETS.len() - 1) % PRESETS.len()).unwrap_or(0),&p,setter,&shared);
             }
             ui.scope_builder(UiBuilder::new().max_rect(rect(493.,28.,188.,32.)), |ui| {
                 ComboBox::from_id_salt("presets").width(188.).height(320.)
                     .selected_text(RichText::new(selected.map(|i| PRESETS[i]).unwrap_or("Custom waveform")).strong())
                     .show_ui(ui, |ui| {
                         for (i, name) in PRESETS.iter().enumerate() {
-                            if ui.selectable_label(selected == Some(i), *name).clicked() { preset(i, &p, setter); }
+                            if ui.selectable_label(selected == Some(i), *name).clicked() { preset(i, &p, setter, &shared); }
                         }
                     });
             });
             if tinted_button(ui,rect(689.,28.,30.,32.),"▶",BG).on_hover_text("Next factory preset").clicked() {
-                preset(selected.map(|i| (i + 1) % PRESETS.len()).unwrap_or(0),&p,setter);
+                preset(selected.map(|i| (i + 1) % PRESETS.len()).unwrap_or(0),&p,setter,&shared);
             }
             if tinted_button(ui,rect(733.,28.,74.,32.),"FREEZE",if p.freeze.value() { MINT } else { PINK })
                 .on_hover_text("Hold the waveform's current shape. Notes and envelopes keep playing.").clicked() {
@@ -532,6 +535,24 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
                 knob(ui,setter,&p.points,pt(200.,467.),"Points",MINT,"Number of breakpoints in each waveform cycle.");
                 knob(ui,setter,&p.curve,pt(320.,467.),"Roundness",MINT,"Blend straight segments into smooth curves.");
                 knob(ui,setter,&p.tone,pt(440.,467.),"Tone",MINT,"Two-pole low-pass filter cutoff.");
+                mono(ui,pt(512.,434.),"SHAPE",10.,INK);
+                ui.scope_builder(UiBuilder::new().max_rect(rect(510.,450.,100.,30.)), |ui| {
+                    ComboBox::from_id_salt("shape").width(100.).selected_text(StartShape::variants()[p.shape.value().to_index()]).show_ui(ui, |ui| {
+                        for shape in StartShape::ALL {
+                            if ui.selectable_label(p.shape.value()==shape,StartShape::variants()[shape.to_index()]).clicked() { change(setter,&p.shape,shape); }
+                        }
+                    });
+                });
+                let reset=tinted_button(ui,rect(510.,492.,100.,34.),"RESET",if p.reset_shape.value() { MINT } else { CORAL })
+                    .on_hover_text("Start all voices over from the shape. They evolve from there.");
+                // A momentary parameter, so hosts can record it; the flag makes sure that a
+                // press shorter than an audio block isn't missed.
+                let down=reset.is_pointer_button_down_on();
+                if down != view.resetting {
+                    view.resetting=down;
+                    change(setter,&p.reset_shape,down);
+                    if down { shared.restart.store(true,Ordering::Relaxed); }
+                }
                 knob(ui,setter,&p.attack,pt(680.,467.),"Attack",CORAL,"Time for a note to bloom.");
                 knob(ui,setter,&p.release,pt(800.,467.),"Release",CORAL,"Time for a note to fade by 60 dB.");
                 knob(ui,setter,&p.glide,pt(920.,467.),"Glide",if p.mono.value() { CORAL } else { PANEL },"Mono portamento: 0–2000 ms, linear in pitch. Also glides drone pitch changes in Mono mode.");

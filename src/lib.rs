@@ -1,4 +1,4 @@
-use gendy_dsp::{Barrier, Distribution, Engine, Settings, MAX_POINTS};
+use gendy_dsp::{Barrier, Distribution, Engine, Settings, Shape, MAX_POINTS};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::{
@@ -65,6 +65,56 @@ impl Limits {
         }
     }
 }
+#[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
+pub enum StartShape {
+    #[id = "sine"]
+    Sine,
+    #[id = "triangle"]
+    Triangle,
+    #[id = "saw"]
+    Saw,
+    #[id = "pulse"]
+    Pulse,
+    #[id = "random"]
+    Random,
+    #[id = "noise"]
+    Noise,
+}
+impl StartShape {
+    const ALL: [Self; 6] = [
+        Self::Sine,
+        Self::Triangle,
+        Self::Saw,
+        Self::Pulse,
+        Self::Random,
+        Self::Noise,
+    ];
+    fn dsp(self) -> Shape {
+        match self {
+            Self::Sine => Shape::Sine,
+            Self::Triangle => Shape::Triangle,
+            Self::Saw => Shape::Saw,
+            Self::Pulse => Shape::Pulse,
+            Self::Random => Shape::Random,
+            Self::Noise => Shape::Noise,
+        }
+    }
+}
+/// Finds the moments at which every voice starts over from its shape.
+#[derive(Default)]
+struct Restarts {
+    shape: Option<Shape>,
+    reset: bool,
+}
+impl Restarts {
+    /// True when the shape changed, Reset went on, or the editor asks for it.
+    fn due(&mut self, shape: Shape, reset: bool, asked: bool) -> bool {
+        let due = self.shape != Some(shape) || (reset && !self.reset) || asked;
+        self.shape = Some(shape);
+        self.reset = reset;
+        due
+    }
+}
 #[derive(Params)]
 pub struct GendyParams {
     #[persist = "editor-state"]
@@ -111,6 +161,10 @@ pub struct GendyParams {
     pub velocity_mutation: FloatParam,
     #[id = "bend-range"]
     pub bend_range: IntParam,
+    #[id = "shape"]
+    pub shape: EnumParam<StartShape>,
+    #[id = "reset-shape"]
+    pub reset_shape: BoolParam,
     #[id = "barriers"]
     pub barriers: EnumParam<Limits>,
     #[nested(group = "Stochastic")]
@@ -196,6 +250,8 @@ impl Default for GendyParams {
             velocity_mutation: percent("Velocity to mutation", 0.),
             bend_range: IntParam::new("Bend range", 2, IntRange::Linear { min: 0, max: 24 })
                 .with_unit(" st"),
+            shape: EnumParam::new("Shape", StartShape::Sine),
+            reset_shape: BoolParam::new("Reset shape", false),
             barriers: EnumParam::new("Barriers", Limits::Reflect),
             synthesis: advanced::SynthesisParams::default(),
             dual: dual::DualParams::default(),
@@ -221,6 +277,7 @@ impl GendyParams {
             freeze: self.freeze.value(),
             distribution: self.distribution.value().dsp(),
             barrier: self.barriers.value().dsp(),
+            shape: self.shape.value().dsp(),
             wheel_mutation: self.wheel_mutation.smoothed.next(),
             velocity_mutation: self.velocity_mutation.smoothed.next(),
             bend_range: self.bend_range.value() as f32,
@@ -234,6 +291,8 @@ pub struct Shared {
     pub voices: AtomicU32,
     pub peak: AtomicF32,
     pub panic: AtomicBool,
+    /// The editor asks for a restart from the shape (Reset, or a preset was chosen).
+    pub restart: AtomicBool,
     pub mts_connected: AtomicBool,
 }
 impl Default for Shared {
@@ -247,6 +306,7 @@ impl Default for Shared {
             voices: AtomicU32::new(0),
             peak: AtomicF32::new(0.),
             panic: AtomicBool::new(false),
+            restart: AtomicBool::new(false),
             mts_connected: AtomicBool::new(false),
         }
     }
@@ -256,6 +316,7 @@ pub struct Gendy {
     shared: Arc<Shared>,
     engine: Engine,
     tuning: tuning::MtsClient,
+    restarts: Restarts,
 }
 impl Default for Gendy {
     fn default() -> Self {
@@ -264,6 +325,7 @@ impl Default for Gendy {
             shared: Arc::new(Shared::default()),
             engine: Engine::new(44100.),
             tuning: tuning::MtsClient::new(),
+            restarts: Restarts::default(),
         }
     }
 }
@@ -295,6 +357,7 @@ impl Plugin for Gendy {
         _: &mut impl InitContext<Self>,
     ) -> bool {
         self.engine = Engine::new(config.sample_rate);
+        self.restarts = Restarts::default();
         true
     }
     fn reset(&mut self) {
@@ -308,6 +371,15 @@ impl Plugin for Gendy {
     ) -> ProcessStatus {
         if self.shared.panic.swap(false, Ordering::Relaxed) {
             self.engine.reset();
+        }
+        let shape = self.params.shape.value().dsp();
+        let asked = self.shared.restart.swap(false, Ordering::Relaxed);
+        if self
+            .restarts
+            .due(shape, self.params.reset_shape.value(), asked)
+        {
+            self.engine
+                .restart_shapes(shape, self.params.points.value() as usize);
         }
         self.engine
             .configure_voices(self.params.mono.value(), self.params.glide.value());
@@ -434,6 +506,19 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn restarts_follow_shape_changes_the_reset_parameter_and_the_editor() {
+        let mut r = Restarts::default();
+        assert!(r.due(Shape::Saw, false, false));
+        assert!(!r.due(Shape::Saw, false, false));
+        assert!(r.due(Shape::Pulse, false, false));
+        // Automating Reset on restarts once; it has to go off before it can again.
+        assert!(r.due(Shape::Pulse, true, false));
+        assert!(!r.due(Shape::Pulse, true, false));
+        assert!(!r.due(Shape::Pulse, false, false));
+        assert!(r.due(Shape::Pulse, true, false));
+        assert!(r.due(Shape::Pulse, true, true));
     }
     #[test]
     fn playing_controls_are_saved_parameters() {

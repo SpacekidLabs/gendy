@@ -12,6 +12,7 @@ use nih_plug_egui::egui::*;
 pub struct EditorView {
     pub advanced: bool,
     pub dual: bool,
+    pub resetting: bool,
     section: usize,
     stochastic_page: [usize; 2],
     dual_page: usize,
@@ -738,7 +739,7 @@ fn stochastic(
                     "PITCH-INDEPENDENT WALK",
                     "Keep expected random-walk variation per second comparable across registers.",
                 );
-                switch(ui,rect(r.min,678.,54.,w-700.,28.),setter,&p.retrigger,"RETRIGGER EACH NOTE","Restart from a sine shape and a repeatable note-seeded sequence on non-legato notes.");
+                switch(ui,rect(r.min,678.,54.,w-700.,28.),setter,&p.retrigger,"RETRIGGER EACH NOTE","Restart from the starting shape and a repeatable note-seeded sequence on non-legato notes.");
                 text(
                     ui,
                     r.min + vec2(434., 103.),

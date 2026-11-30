@@ -49,6 +49,7 @@ GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsoun
 
 ### Play
 
+- **Shape** chooses where the wave starts: sine, triangle, saw, pulse, random (a new one every time) or noise. Choosing a shape or a preset, or pressing **RESET**, starts all voices over from it; after that they keep evolving from note to note. Reset can be automated.
 - **Points** chooses 3–24 breakpoints. Changes apply at the next cycle.
 - **Roundness** moves from straight segments to smooth curves.
 - **Tone** is a two-pole low-pass filter.
