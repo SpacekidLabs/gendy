@@ -377,7 +377,7 @@ impl Default for Gendy {
 }
 impl Plugin for Gendy {
     const NAME: &'static str = "GENDY";
-    const VENDOR: &'static str = "Gendy Instruments";
+    const VENDOR: &'static str = "SpaceKidLabs";
     const URL: &'static str = "";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");

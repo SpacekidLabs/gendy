@@ -12,7 +12,7 @@ You need a Mac with macOS 11 or later (Apple Silicon or Intel) and a DAW that ho
 
 1. Download `GENDY-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/gendy/releases).
 2. Open it. The installer isn't signed with an Apple developer certificate, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 or earlier you can instead right-click the file and choose **Open**.
-3. Restart your DAW or rescan its plugins. GENDY shows up as an instrument, by *Gendy Instruments*.
+3. Restart your DAW or rescan its plugins. GENDY shows up as an instrument, by *SpaceKidLabs*.
 
 It installs these two plugins and nothing else:
 
