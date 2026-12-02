@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (not released)
+## 1.0.0 (2026-12-02)
 
 A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`GENDY-1`), so both can be installed and old sessions keep loading 0.5.1. (0.6.0 was never released.)
 

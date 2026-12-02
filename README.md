@@ -4,7 +4,7 @@
 
 ![GENDY's Play page: waveform, mutation field and sound knobs](docs/screenshots/gendy-play.png)
 
-Listen: demo renders are attached to the [release](https://github.com/SpacekidLabs/gendy/releases).
+Watch and listen: [GENDY playing a Liszt étude through eight factory sounds](https://www.youtube.com/watch?v=V3UkVUlkzYE).
 
 ## Install
 
