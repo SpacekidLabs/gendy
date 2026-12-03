@@ -2,6 +2,7 @@ use crate::{
     browser::Browser, detail, play, sound::set as change, GendyParams, Limits, Probability, Shared,
 };
 use nih_plug::prelude::*;
+use crate::update_check::{BannerStyle, UpdateCheck};
 use nih_plug_egui::{create_egui_editor, egui::*, EguiState};
 use std::{
     sync::{atomic::Ordering, Arc},
@@ -637,9 +638,12 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
     let window = p.editor_state.clone();
     create_egui_editor(
         p.editor_state.clone(),
-        EditorView::default(),
+        (
+            EditorView::default(),
+            UpdateCheck::new("gendy", "GENDY", env!("CARGO_PKG_VERSION")),
+        ),
         |ctx, _| style(ctx),
-        move |ctx, setter, view| {
+        move |ctx, setter, (view, update)| {
             ctx.request_repaint_after(Duration::from_millis(33));
             let zoom = zoom_for(window.size().0);
             if (ctx.zoom_factor() - zoom).abs() > f32::EPSILON {
@@ -647,6 +651,16 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
             }
             view.show(ctx, setter, &p, &shared);
             resize_corner(ctx, &window);
+            // "Update available" banner (website#110).
+            update.show(
+                ctx,
+                BannerStyle {
+                    fill: BG,
+                    ink: INK,
+                    accent: LINE,
+                    line: LINE,
+                },
+            );
         },
     )
 }

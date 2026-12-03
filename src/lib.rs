@@ -14,6 +14,7 @@ mod play;
 mod presets;
 mod sound;
 mod tuning;
+mod update_check;
 
 #[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Probability {
