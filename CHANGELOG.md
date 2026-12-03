@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 (2026-12-03)
+
+- When a newer version is out, a banner at the bottom of the window says so and links to its release page. It checks spacekidlabs.com at most once a day, never while the audio runs, and shows nothing when you're offline. **Not now** hides it until the next version; **Stop checking** turns it off.
+
+The sound and the parameters are the same as 1.1.0.
+
 ## 1.1.0 (2026-12-03)
 
 - A resizable window: drag the grip in the bottom-right corner. An outline and the new size show while you drag, and the window resizes when you let go. It keeps its shape, from 70% to 200%, the interface zooms to fit, and the size is saved with your project.
