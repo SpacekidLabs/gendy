@@ -36,3 +36,7 @@ incremental = false
 
 [patch."https://github.com/BillyDM/egui-baseview.git"]
 egui-baseview = { path = "vendor/egui-baseview" }
+
+# GENDY patch: lets the editor request a window size itself (see vendor/nih_plug_egui/GENDY-PATCH.md).
+[patch."https://github.com/robbert-vdh/nih-plug.git"]
+nih_plug_egui = { path = "vendor/nih_plug_egui" }

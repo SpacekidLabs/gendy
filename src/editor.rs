@@ -2,7 +2,7 @@ use crate::{
     browser::Browser, detail, play, sound::set as change, GendyParams, Limits, Probability, Shared,
 };
 use nih_plug::prelude::*;
-use nih_plug_egui::{create_egui_editor, egui::*};
+use nih_plug_egui::{create_egui_editor, egui::*, EguiState};
 use std::{
     sync::{atomic::Ordering, Arc},
     time::Duration,
@@ -505,6 +505,8 @@ fn style(ctx: &Context) {
     style.visuals.selection.bg_fill = MINT;
     style.spacing.item_spacing = vec2(8., 8.);
     ctx.set_style(style);
+    // The zoom follows the window size; Cmd +/- must not change it on its own.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 impl EditorView {
     fn show(&mut self, ctx: &Context, setter: &ParamSetter, p: &GendyParams, shared: &Shared) {
@@ -545,14 +547,106 @@ impl EditorView {
             });
     }
 }
+/// The editor is laid out at this size and zoomed to fit the window.
+pub const WIDTH: f32 = 1000.;
+pub const HEIGHT: f32 = 700.;
+const MIN_WIDTH: f32 = 700.;
+const MAX_WIDTH: f32 = 2000.;
+/// How much the editor is zoomed in a window this wide.
+pub fn zoom_for(window_width: u32) -> f32 {
+    (window_width as f32).clamp(MIN_WIDTH, MAX_WIDTH) / WIDTH
+}
+/// The window size for a wanted width, in the 10:7 shape and within the limits.
+pub fn window_size_for(width: f32) -> (u32, u32) {
+    let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+    (
+        width.round() as u32,
+        (width * HEIGHT / WIDTH).round() as u32,
+    )
+}
+/// A grip in the bottom-right corner. Dragging it shows the new size; letting go asks the
+/// host for it, and the zoom follows. The window doesn't change while the pointer is down,
+/// because hosts answer a resize at different times and some (Live) keep the bottom edge
+/// rather than the top, so the pointer's place in the view would jump with every step.
+/// Only the horizontal drag counts; the 10:7 shape gives the height.
+fn resize_corner(ctx: &Context, state: &EguiState) {
+    let size = 18.;
+    let screen = ctx.screen_rect();
+    let corner = Rect::from_min_size(screen.max - vec2(size, size), vec2(size, size));
+    // This frame's zoom (`zoom_factor()` may already hold the next frame's).
+    let zoom = ctx.pixels_per_point() / ctx.native_pixels_per_point().unwrap_or(1.);
+    Area::new(Id::new("resize_corner"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let response = ui.interact(corner, Id::new("resize_grip"), Sense::drag());
+            let grab = Id::new("resize_grab");
+            let mut wanted = None;
+            if let Some(pointer) = response.interact_pointer_pos() {
+                // Points times the zoom are window pixels; the window starts at 0, 0.
+                let pixels = pointer.x * zoom;
+                if response.drag_started() {
+                    // Where on the grip the drag began, so the size follows the pointer.
+                    let offset = state.size().0 as f32 - pixels;
+                    ctx.data_mut(|d| d.insert_temp(grab, offset));
+                }
+                let offset = ctx.data(|d| d.get_temp::<f32>(grab)).unwrap_or_default();
+                wanted = Some(window_size_for(pixels + offset));
+            }
+            let painter = ui.painter();
+            if let Some((w, h)) = wanted.filter(|_| response.dragged()) {
+                // The new size, as an outline (it may reach past the window) and in numbers.
+                let outline = Rect::from_min_size(screen.min, vec2(w as f32, h as f32) / zoom);
+                painter.rect_stroke(
+                    outline.shrink(1.),
+                    6,
+                    Stroke::new(2., INK),
+                    StrokeKind::Inside,
+                );
+                let label = format!("{w} × {h}  ·  {:.0}%", zoom_for(w) * 100.);
+                let at = outline.max.min(screen.max) - vec2(28., 28.);
+                let text = painter.layout_no_wrap(label, FontId::monospace(13.), INK);
+                let back = Rect::from_min_size(at - text.size(), text.size()).expand(6.);
+                painter.rect_filled(back, 6, BG);
+                painter.rect_stroke(back, 6, Stroke::new(1., INK), StrokeKind::Inside);
+                painter.galley(back.min + vec2(6., 6.), text, INK);
+            }
+            if response.drag_stopped() {
+                if let Some(wanted) = wanted.filter(|&w| w != state.size()) {
+                    state.set_requested_size(wanted);
+                }
+            }
+            if response.hovered() || response.dragged() {
+                ctx.set_cursor_icon(CursorIcon::ResizeNwSe);
+            }
+            let color = if response.hovered() || response.dragged() {
+                INK
+            } else {
+                MUTED
+            };
+            for i in 1..=3 {
+                let d = i as f32 * 4.;
+                painter.line_segment(
+                    [corner.max - vec2(d + 3., 3.), corner.max - vec2(3., d + 3.)],
+                    Stroke::new(1.5, color),
+                );
+            }
+        });
+}
 pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
+    let window = p.editor_state.clone();
     create_egui_editor(
         p.editor_state.clone(),
         EditorView::default(),
         |ctx, _| style(ctx),
         move |ctx, setter, view| {
             ctx.request_repaint_after(Duration::from_millis(33));
+            let zoom = zoom_for(window.size().0);
+            if (ctx.zoom_factor() - zoom).abs() > f32::EPSILON {
+                ctx.set_zoom_factor(zoom);
+            }
             view.show(ctx, setter, &p, &shared);
+            resize_corner(ctx, &window);
         },
     )
 }
@@ -561,4 +655,25 @@ fn note_name(n: i32) -> String {
         "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
     ];
     format!("{}{}", names[n as usize % 12], n / 12 - 1)
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    #[test]
+    fn the_corner_keeps_the_shape_and_limits() {
+        assert_eq!(window_size_for(1000.), (1000, 700));
+        assert_eq!(window_size_for(1400.), (1400, 980));
+        assert_eq!(window_size_for(10.), (700, 490));
+        assert_eq!(window_size_for(9000.), (2000, 1400));
+    }
+
+    #[test]
+    fn the_zoom_follows_the_window_width() {
+        assert_eq!(zoom_for(1000), 1.);
+        assert_eq!(zoom_for(1500), 1.5);
+        assert_eq!(zoom_for(100), 0.7);
+        assert_eq!(zoom_for(5000), 2.);
+    }
 }

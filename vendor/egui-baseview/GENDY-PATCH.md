@@ -5,3 +5,7 @@ Source: https://github.com/BillyDM/egui-baseview at ec70c3fe6b2f070dcacbc2292443
 Previously every native event returned Captured, preventing macOS baseview from forwarding QWERTY notes to a plugin's parent DAW after clicking its editor. This copy returns Ignored for keyboard input unless egui has an active text editor (IME output), or a focused widget needs navigation keys. Key repeats and releases follow the original press destination to avoid losing host note-offs during text focus changes. Unmatched releases are forwarded. Input events are still supplied to egui. Mouse events are unchanged.
 
 The routing unit tests cover typing, mouse-focused controls, autorepeat, releases across focus changes, and navigation. macOS baseview forwards Ignored keyDown/keyUp to the native superclass. Actual musical typing still depends on the host enabling its computer MIDI keyboard and forwarding native events to it.
+
+# Zoom patch
+
+egui's zoom factor (`Context::set_zoom_factor`) is honoured: the screen rect, pointer positions and pixel scroll deltas are divided by it, and rendering uses the native pixels per point times the zoom. Upstream ignores the zoom, so a zoomed UI drew at the wrong size and the mouse missed. GENDY sets the zoom from the window width, so the whole editor scales when the window is resized. When the zoom changes while the pointer is still, egui's pointer position is moved to match the new zoom.
