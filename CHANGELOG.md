@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 (2026-12-03)
+
+- A resizable window: drag the grip in the bottom-right corner. An outline and the new size show while you drag, and the window resizes when you let go. It keeps its shape, from 70% to 200%, the interface zooms to fit, and the size is saved with your project.
+- Cmd + and Cmd − no longer zoom the interface on their own.
+
+The sound and the parameters are the same as 1.0.0.
+
 ## 1.0.0 (2026-12-02)
 
 A new, simpler plugin beside 0.5.1. It has its own plugin IDs and file names (`GENDY-1`), so both can be installed and old sessions keep loading 0.5.1. (0.6.0 was never released.)
