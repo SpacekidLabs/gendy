@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- AU (Audio Unit) version, so GENDY runs in Logic Pro and GarageBand. The installer puts `GENDY-1.component` in /Library/Audio/Plug-Ins/Components next to the VST3 and CLAP (#27).
+
 ## 1.1.1 (2026-12-03)
 
 - When a newer version is out, a banner at the bottom of the window says so and links to its release page. It checks spacekidlabs.com at most once a day, never while the audio runs, and shows nothing when you're offline. **Not now** hides it until the next version; **Stop checking** turns it off.

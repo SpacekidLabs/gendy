@@ -4,6 +4,7 @@
 # It installs only the plugins:
 #   /Library/Audio/Plug-Ins/VST3/GENDY-1.vst3
 #   /Library/Audio/Plug-Ins/CLAP/GENDY-1.clap
+#   /Library/Audio/Plug-Ins/Components/GENDY-1.component (AU, for Logic Pro and GarageBand)
 # These names, the package ID and the bundle ID differ from 0.5.1's (GENDY.vst3, GENDY.clap),
 # so installing never replaces it: old sessions need it.
 # The standalone GENDY-1.app is left out on purpose (`cargo xtask bundle gendy1 --release`
@@ -35,11 +36,12 @@ if [[ "${1:-}" != "--skip-build" ]]; then
 fi
 
 rm -rf "$OUT_DIR"
-mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP" "$RES"
+mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP" "$STAGE/Library/Audio/Plug-Ins/Components" "$RES"
 cp -R "target/bundled/$BUNDLE.vst3" "$STAGE/Library/Audio/Plug-Ins/VST3/"
 cp -R "target/bundled/$BUNDLE.clap" "$STAGE/Library/Audio/Plug-Ins/CLAP/"
+scripts/make-component.sh "target/bundled/$BUNDLE.clap" "$STAGE/Library/Audio/Plug-Ins/Components/$BUNDLE.component"
 
-for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$BUNDLE.vst3" "$STAGE/Library/Audio/Plug-Ins/CLAP/$BUNDLE.clap"; do
+for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$BUNDLE.vst3" "$STAGE/Library/Audio/Plug-Ins/CLAP/$BUNDLE.clap" "$STAGE/Library/Audio/Plug-Ins/Components/$BUNDLE.component"; do
   bin="$bundle/Contents/MacOS/$BUNDLE"
   # Both architectures must be present, or Intel (or Apple Silicon) users get a plugin that won't load.
   archs="$(lipo -archs "$bin")"
@@ -89,7 +91,7 @@ cat > "$OUT_DIR/distribution.xml" <<EOF
   <choices-outline>
     <line choice="plugins"/>
   </choices-outline>
-  <choice id="plugins" title="$NAME (VST3 + CLAP)">
+  <choice id="plugins" title="$NAME (VST3 + CLAP + AU)">
     <pkg-ref id="$PKG_ID.plugins"/>
   </choice>
   <pkg-ref id="$PKG_ID.plugins" version="$VERSION" onConclusion="none">plugins.pkg</pkg-ref>

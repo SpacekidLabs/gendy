@@ -1,6 +1,6 @@
 # GENDY
 
-**A living waveform instrument (VST3 / CLAP, macOS), after Iannis Xenakis's dynamic stochastic synthesis.** You see one cycle of a waveform, and every cycle its points take a small random step. Keep the steps tiny for a tone that breathes, or let them run until it breaks into noise.
+**A living waveform instrument (VST3 / CLAP / AU, macOS), after Iannis Xenakis's dynamic stochastic synthesis.** You see one cycle of a waveform, and every cycle its points take a small random step. Keep the steps tiny for a tone that breathes, or let them run until it breaks into noise.
 
 ![GENDY's Play page: waveform, mutation field and sound knobs](docs/screenshots/gendy-play.png)
 
@@ -8,24 +8,24 @@ Watch and listen: [GENDY playing a Liszt étude through eight factory sounds](ht
 
 ## Install
 
-You need a Mac with macOS 11 or later (Apple Silicon or Intel) and a DAW that hosts VST3 or CLAP instruments.
+You need a Mac with macOS 11 or later (Apple Silicon or Intel) and a DAW that hosts VST3, CLAP or AU instruments (AU is for Logic Pro and GarageBand).
 
 1. Download `GENDY-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/gendy/releases).
 2. Open it. The installer isn't signed with an Apple developer certificate, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 or earlier you can instead right-click the file and choose **Open**.
 3. Restart your DAW or rescan its plugins. GENDY shows up as an instrument, by *SpaceKidLabs*.
 
-It installs these two plugins and nothing else:
+It installs these three plugins and nothing else:
 
 - `/Library/Audio/Plug-Ins/VST3/GENDY-1.vst3`
 - `/Library/Audio/Plug-Ins/CLAP/GENDY-1.clap`
+- `/Library/Audio/Plug-Ins/Components/GENDY-1.component` (AU)
 
 **If you have GENDY 0.5.1** (`GENDY.vst3`, `GENDY.clap`), keep it: it is a separate plugin, and old sessions load it. Both show up as GENDY in the DAW; the interface shows the version at the bottom right.
 
-**To uninstall**, delete those two files and restart your DAW. If you also copied an earlier build into `~/Library/Audio/Plug-Ins/` by hand, remove it, or your DAW may list GENDY twice.
+**To uninstall**, delete those three files and restart your DAW. If you also copied an earlier build into `~/Library/Audio/Plug-Ins/` by hand, remove it, or your DAW may list GENDY twice.
 
 ## Not supported
 
-- Logic Pro and GarageBand: there is no Audio Unit
 - Scala files and MIDI tuning SysEx (use an [MTS-ESP](#microtuning-mts-esp) master for tunings)
 - Windows and Linux: no builds yet
 
@@ -110,6 +110,7 @@ You need stable Rust and, on macOS, the Xcode Command Line Tools.
 
 ```sh
 cargo xtask bundle gendy1 --release --locked      # VST3, CLAP and the standalone app in target/bundled/
+scripts/make-component.sh target/bundled/GENDY-1.clap target/bundled/GENDY-1.component   # the AU
 cargo test --workspace --locked
 scripts/test-mts-integration.sh                  # isolated MTS-ESP runtime, never touches an installed one
 cargo clippy --workspace --all-targets --locked -- -D warnings

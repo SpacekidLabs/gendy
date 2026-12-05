@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>GENDY-1</string>
+  <key>CFBundleIdentifier</key>
+  <string>audio.gendy.gendy-1.component</string>
+  <key>CFBundleName</key>
+  <string>GENDY</string>
+  <key>CFBundleDisplayName</key>
+  <string>GENDY</string>
+  <key>CFBundlePackageType</key>
+  <string>BNDL</string>
+  <key>CFBundleSignature</key>
+  <string>????</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>MacOSX</string>
+  </array>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>AudioComponents</key>
+  <array>
+    <dict>
+      <key>name</key>
+      <string>SpaceKidLabs: GENDY</string>
+      <key>description</key>
+      <string>A living waveform instrument: dynamic stochastic synthesis</string>
+      <key>factoryFunction</key>
+      <string>GetPluginFactoryAUV2</string>
+      <key>type</key>
+      <string>aumu</string>
+      <key>subtype</key>
+      <string>Gndy</string>
+      <key>manufacturer</key>
+      <string>SpKL</string>
+      <key>version</key>
+      <integer>@AUVERSION@</integer>
+      <key>sandboxSafe</key>
+      <true/>
+    </dict>
+  </array>
+</dict>
+</plist>

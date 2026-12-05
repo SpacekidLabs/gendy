@@ -599,3 +599,6 @@ mod tests {
 }
 nih_export_clap!(Gendy);
 nih_export_vst3!(Gendy);
+// The AU: scripts/make-pkg.sh puts this same library in GENDY-1.component.
+#[cfg(target_os = "macos")]
+clap_wrapper::export_auv2!();

@@ -10,5 +10,6 @@
 - baseview: MIT / Apache-2.0.
 - The pinned `vst3-sys` bindings and their SDK licensing impose GPL-3.0 requirements on this build; this project therefore uses GPL-3.0-or-later. Do not assume a later SDK licensing change applies to the pinned bindings.
 - CLAP bindings: MIT / Apache-2.0.
+- The AU (macOS only): the `clap-wrapper` crate 0.3.1 (MIT / Apache-2.0), which compiles free-audio clap-wrapper (MIT), the CLAP headers (MIT), Apple's AudioUnitSDK (Apache-2.0), fmt (MIT) and ghc::filesystem (MIT).
 
 Cargo.lock records the complete transitive dependency set. Consult each dependency's bundled license for its exact terms. Tracktion pluginval is an external validation tool, not bundled with GENDY.
