@@ -9,3 +9,5 @@ The routing unit tests cover typing, mouse-focused controls, autorepeat, release
 # Zoom patch
 
 egui's zoom factor (`Context::set_zoom_factor`) is honoured: the screen rect, pointer positions and pixel scroll deltas are divided by it, and rendering uses the native pixels per point times the zoom. Upstream ignores the zoom, so a zoomed UI drew at the wrong size and the mouse missed. GENDY sets the zoom from the window width, so the whole editor scales when the window is resized. When the zoom changes while the pointer is still, egui's pointer position is moved to match the new zoom.
+
+Windows keyboard focus: the window takes focus only while a text field is being edited and hands it back to the host window afterwards (`src/windows_focus.rs`), so the DAW keeps the spacebar and the computer keyboard. Upstream's `windows_keyboard_workaround` grabbed focus after every click.

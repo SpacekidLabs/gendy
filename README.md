@@ -72,7 +72,7 @@ Eight MIDI voices plus the independent drone. GENDY responds to the mod wheel (C
 
 ### Presets
 
-The menu at the top lists the factory sounds, then your own. It shows the preset you chose, and whether you changed it since; choosing it again brings it back. **Save as…**, **Rename…** and **Delete…** are in the menu. Your presets are small files in `~/Library/Application Support/GENDY/Presets`, one per sound, which updates don't touch. Share them as files: **Open folder** shows them, and a file put there appears in the menu under its file name. A preset holds the settings, not the evolved wave.
+The menu at the top lists the factory sounds, then your own. It shows the preset you chose, and whether you changed it since; choosing it again brings it back. **Save as…**, **Rename…** and **Delete…** are in the menu. Your presets are small files in `~/Library/Application Support/GENDY/Presets` (on Windows `%APPDATA%\SpaceKidLabs\GENDY\Presets`), one per sound, which updates don't touch. Share them as files: **Open folder** shows them, and a file put there appears in the menu under its file name. A preset holds the settings, not the evolved wave.
 
 **RANDOM** finds a new sound, and **BACK** returns to the ones before it, up to 100 steps.
 
