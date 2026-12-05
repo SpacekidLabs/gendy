@@ -110,7 +110,10 @@ impl Bank {
     pub fn of_the_user() -> Self {
         // Windows sets no HOME: GENDY used to save into the temp folder there.
         #[cfg(target_os = "windows")]
-        if let Some(data) = std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        if let Some(data) = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
             return Self::new(data.join("SpaceKidLabs").join("GENDY").join("Presets"));
         }
         let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);

@@ -1,8 +1,8 @@
+use crate::update_check::{BannerStyle, UpdateCheck};
 use crate::{
     browser::Browser, detail, play, sound::set as change, GendyParams, Limits, Probability, Shared,
 };
 use nih_plug::prelude::*;
-use crate::update_check::{BannerStyle, UpdateCheck};
 use nih_plug_egui::{create_egui_editor, egui::*, EguiState};
 use std::{
     sync::{atomic::Ordering, Arc},
