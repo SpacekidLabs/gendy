@@ -108,6 +108,11 @@ impl Bank {
     }
     /// Apart from the plugin, so an update never touches it.
     pub fn of_the_user() -> Self {
+        // Windows sets no HOME: GENDY used to save into the temp folder there.
+        #[cfg(target_os = "windows")]
+        if let Some(data) = std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute()) {
+            return Self::new(data.join("SpaceKidLabs").join("GENDY").join("Presets"));
+        }
         let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
         Self::new(if cfg!(target_os = "macos") {
             home.join("Library/Application Support/GENDY/Presets")
