@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.4 (unreleased)
+
+- AU: resizing the window in Live left the editor at its old size, cut off. The AU now follows the new size (clap-wrapper patched, see vendor/clap-wrapper/PATCH.md).
+
 ## 1.1.3 (2026-12-05)
 
 - AU (Audio Unit) version, so GENDY runs in Logic Pro and GarageBand. The installer puts `GENDY-1.component` in /Library/Audio/Plug-Ins/Components next to the VST3 and CLAP (#27).
