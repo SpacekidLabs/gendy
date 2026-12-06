@@ -1,8 +1,10 @@
 # Changelog
 
-## 1.1.4 (unreleased)
+## 1.1.4 (2026-12-06)
 
 - AU: resizing the window in Live left the editor at its old size, cut off. The AU now follows the new size (clap-wrapper patched, see vendor/clap-wrapper/PATCH.md).
+
+The sound and the parameters are the same as 1.1.3. The VST3 and CLAP don't change.
 
 ## 1.1.3 (2026-12-05)
 
