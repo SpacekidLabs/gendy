@@ -354,10 +354,7 @@ impl EditorView {
             [g.at(rule_x, cy - 16.), g.at(rule_x, cy + 16.)],
             Stroke::new(1., INK.gamma_multiply(0.45)),
         );
-        let logo_end = spacekidlabs(ui, g.at(rule_x + 11., cy), 0.38, INK) - g.0.x;
-        let sub_x = logo_end + 18.;
-        mono(ui, g.at(sub_x, 27.), "A LIVING WAVEFORM", 10., INK);
-        mono(ui, g.at(sub_x, 43.), "DYNAMIC STOCHASTIC SYNTHESIS", 8., INK);
+        spacekidlabs(ui, g.at(rule_x + 11., cy), 0.38, INK);
         self.browser.menu(
             ui,
             page.p,

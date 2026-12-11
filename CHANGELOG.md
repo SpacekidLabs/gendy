@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The SpaceKidLabs logo in the header, after GENDY with a thin line between, in the header's ink. The four dots before GENDY are gone.
+- The SpaceKidLabs logo in the header, after GENDY with a thin line between, in the header's ink. The four dots before GENDY and the two description lines (A LIVING WAVEFORM / DYNAMIC STOCHASTIC SYNTHESIS) are gone.
 
 ## 1.1.4 (2026-12-06)
 
