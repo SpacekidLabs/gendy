@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The SpaceKidLabs logo in the header, after GENDY with a thin line between, in the header's ink. The four dots before GENDY are gone.
+
 ## 1.1.4 (2026-12-06)
 
 - AU: resizing the window in Live left the editor at its old size, cut off. The AU now follows the new size (clap-wrapper patched, see vendor/clap-wrapper/PATCH.md).

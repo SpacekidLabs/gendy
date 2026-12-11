@@ -328,16 +328,8 @@ impl EditorView {
     fn header(&mut self, ui: &mut Ui, page: &Page) {
         let g = page.grid;
         colored_card(ui, g.rect(10., 10., 980., 60.), BLUE);
-        for (x, y, r) in [
-            (34., 41., 5.),
-            (46., 27., 4.),
-            (53., 53., 4.5),
-            (64., 36., 3.5),
-        ] {
-            ui.painter().circle_filled(g.at(x, y), r, INK);
-        }
         // Offset ink lettering echoes the reference's dimensional wordmark.
-        let word = g.at(80., 12.);
+        let word = g.at(28., 12.);
         for offset in [vec2(3., 5.), vec2(-1., 0.), vec2(1., 0.), vec2(0., -1.)] {
             text(ui, word + offset, "GENDY", 41., INK);
         }
@@ -350,8 +342,22 @@ impl EditorView {
         ] {
             text(ui, word + offset, "GENDY", 41., BG);
         }
-        mono(ui, g.at(250., 27.), "A LIVING WAVEFORM", 10., INK);
-        mono(ui, g.at(250., 43.), "DYNAMIC STOCHASTIC SYNTHESIS", 8., INK);
+        // A hairline, then the SpaceKidLabs logo in ink (logo round pick A).
+        let word_end = 28.
+            + ui.painter()
+                .layout_no_wrap("GENDY".into(), FontId::proportional(41.), INK)
+                .size()
+                .x
+            + 3.;
+        let (cy, rule_x) = (40., word_end + 14.);
+        ui.painter().line_segment(
+            [g.at(rule_x, cy - 16.), g.at(rule_x, cy + 16.)],
+            Stroke::new(1., INK.gamma_multiply(0.45)),
+        );
+        let logo_end = spacekidlabs(ui, g.at(rule_x + 11., cy), 0.38, INK) - g.0.x;
+        let sub_x = logo_end + 18.;
+        mono(ui, g.at(sub_x, 27.), "A LIVING WAVEFORM", 10., INK);
+        mono(ui, g.at(sub_x, 43.), "DYNAMIC STOCHASTIC SYNTHESIS", 8., INK);
         self.browser.menu(
             ui,
             page.p,
@@ -478,7 +484,47 @@ fn footer(ui: &Ui, page: &Page) {
         MUTED,
     );
 }
+/// The SpaceKidLabs logo as in brand/logo.svg (as in ALIAS): the 3:2 Lissajous mark,
+/// SPACEKID over a spaced-out LABS in Space Mono. `at` is the mark's left edge and vertical
+/// centre; logo units (mark 48 high) times `s`. Returns its right edge.
+fn spacekidlabs(ui: &Ui, at: Pos2, s: f32, ink: Color32) -> f32 {
+    let p = |x: f32, y: f32| pos2(at.x + (x - 16.) * s, at.y + (y - 40.) * s);
+    let mark: Vec<Pos2> = (0..=240)
+        .map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / 240.;
+            p(40. + 24. * (3. * t).cos(), 40. + 24. * (2. * t).sin())
+        })
+        .collect();
+    ui.painter().add(Shape::line(mark, Stroke::new(1.25, ink)));
+    let mut right = at.x;
+    // (text, size, pitch per letter, baseline), in logo units; Space Mono's advance is 0.612 em.
+    for (word, size, track, base) in [("SPACEKID", 32., 0.1, 41.92), ("LABS", 16., 1.15, 61.12)] {
+        let pitch = size * (0.612 + track);
+        for (i, c) in word.chars().enumerate() {
+            let g = ui.painter().layout_no_wrap(
+                c.to_string(),
+                FontId::new(size * s, FontFamily::Name("mono".into())),
+                ink,
+            );
+            let baseline = g.rows.first().and_then(|r| r.glyphs.first()).map_or(0., |gl| gl.pos.y);
+            let pos = p(91.2 + pitch * i as f32, base) - vec2(0., baseline);
+            right = right.max(pos.x + g.size().x);
+            ui.painter().galley(pos, g, ink);
+        }
+    }
+    right
+}
 fn style(ctx: &Context) {
+    // Space Mono, only for the SpaceKidLabs logo.
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        "mono".into(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/space-mono-latin-400-normal.ttf"
+        ))),
+    );
+    fonts.families.insert(FontFamily::Name("mono".into()), vec!["mono".into()]);
+    ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
     style.visuals = Visuals::light();
     style.visuals.override_text_color = Some(INK);
