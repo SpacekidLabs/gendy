@@ -275,6 +275,7 @@ impl Default for GendyParams {
             gain: FloatParam::new("Output", -6., FloatRange::Linear { min: -36., max: 6. })
                 .with_smoother(SmoothingStyle::Linear(20.))
                 .with_unit(" dB")
+                .with_value_to_string(Arc::new(|db| if db <= -35.95 { "-inf".into() } else { format!("{db:.1}") }))
                 .with_step_size(0.1),
             transpose: IntParam::new("Transpose", 0, IntRange::Linear { min: -24, max: 24 })
                 .with_unit(" st"),
@@ -318,7 +319,11 @@ impl GendyParams {
             width: self.width.smoothed.next(),
             attack: self.attack.value(),
             release: self.release.value(),
-            gain: util::db_to_gain(self.gain.smoothed.next()),
+            // The bottom of the Output knob (-36 dB) is silence.
+            gain: match self.gain.smoothed.next() {
+                db if db <= -35.95 => 0.,
+                db => util::db_to_gain(db),
+            },
             transpose: self.transpose.value() as f32,
             freeze: self.freeze.value(),
             distribution: self.distribution.value().dsp(),

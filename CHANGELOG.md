@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.5 (2026-12-13)
+
+Buttons work in Cubase (macOS).
+
+- Every button, switch and preset works in Cubase. Cubase didn't pass on a change that started and ended in the same instant, so buttons and presets did nothing there. Now every change stays open a moment, like a short knob turn.
+- Cubase also kept the mouse release from the plugin, and buttons act on release. The plugin now notices the button is up and finishes the click itself.
+- The first click after working in Live reaches the plugin, and counts once.
+- *Output* at the very bottom (-36 dB) is silence.
+- The installer removes older copies from your own Plug-Ins folder (~/Library/Audio/Plug-Ins), so your DAW can only load the new one.
+
 ## 1.1.4 (2026-12-06)
 
 - AU: resizing the window in Live left the editor at its old size, cut off. The AU now follows the new size (clap-wrapper patched, see vendor/clap-wrapper/PATCH.md).
