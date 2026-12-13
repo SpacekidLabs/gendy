@@ -503,7 +503,11 @@ fn spacekidlabs(ui: &Ui, at: Pos2, s: f32, ink: Color32) -> f32 {
                 FontId::new(size * s, FontFamily::Name("mono".into())),
                 ink,
             );
-            let baseline = g.rows.first().and_then(|r| r.glyphs.first()).map_or(0., |gl| gl.pos.y);
+            let baseline = g
+                .rows
+                .first()
+                .and_then(|r| r.glyphs.first())
+                .map_or(0., |gl| gl.pos.y);
             let pos = p(91.2 + pitch * i as f32, base) - vec2(0., baseline);
             right = right.max(pos.x + g.size().x);
             ui.painter().galley(pos, g, ink);
@@ -520,7 +524,9 @@ fn style(ctx: &Context) {
             "../assets/fonts/space-mono-latin-400-normal.ttf"
         ))),
     );
-    fonts.families.insert(FontFamily::Name("mono".into()), vec!["mono".into()]);
+    fonts
+        .families
+        .insert(FontFamily::Name("mono".into()), vec!["mono".into()]);
     ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
     style.visuals = Visuals::light();
