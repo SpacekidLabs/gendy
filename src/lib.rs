@@ -275,7 +275,13 @@ impl Default for GendyParams {
             gain: FloatParam::new("Output", -6., FloatRange::Linear { min: -36., max: 6. })
                 .with_smoother(SmoothingStyle::Linear(20.))
                 .with_unit(" dB")
-                .with_value_to_string(Arc::new(|db| if db <= -35.95 { "-inf".into() } else { format!("{db:.1}") }))
+                .with_value_to_string(Arc::new(|db| {
+                    if db <= -35.95 {
+                        "-inf".into()
+                    } else {
+                        format!("{db:.1}")
+                    }
+                }))
                 .with_step_size(0.1),
             transpose: IntParam::new("Transpose", 0, IntRange::Linear { min: -24, max: 24 })
                 .with_unit(" st"),
