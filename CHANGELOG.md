@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.1.6 (unreleased)
 
+New header, and a signed installer.
+
+- The installer is signed with SpaceKidLabs' Apple Developer ID and notarized by Apple, so macOS opens it without the "unidentified developer" warning.
 - The SpaceKidLabs logo in the header, after GENDY with a thin line between, in the header's ink. The four dots before GENDY and the two description lines (A LIVING WAVEFORM / DYNAMIC STOCHASTIC SYNTHESIS) are gone.
+
+The sound and the parameters are the same as 1.1.5.
+
+## 1.1.5 (2026-12-13)
+
+- Every button, switch and preset works in Cubase (macOS), the first click after Live counts once, *Output* at the very bottom is silence, and the installer removes older copies from ~/Library/Audio/Plug-Ins.
 
 ## 1.1.4 (2026-12-06)
 
