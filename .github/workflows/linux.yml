@@ -90,6 +90,8 @@ jobs:
           Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later), X11 or XWayland.
           EOF
           echo "NAME=$NAME" >> "$GITHUB_ENV"
+          # The site reads the test build's version from the pre-release body (website#239).
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           # No version in the archive's name, so links to it (spacekidlabs.com/beta) survive a version bump.
           (cd target/pkg && tar -czf "GENDY-linux-x64.tar.gz" "$NAME")
 
@@ -106,6 +108,9 @@ jobs:
           tag_name: linux-test
           name: Linux test build
           prerelease: true
-          body: "Untested Linux (x86_64) build for testers, rebuilt on every change. Not a release yet. Unpack it and follow INSTALL.txt."
+          body: |
+            Version: ${{ env.VERSION }}
+
+            Untested Linux (x86_64) build for testers, rebuilt on every change. Not a release yet. Unpack it and follow INSTALL.txt.
           files: target/pkg/GENDY-linux-x64.tar.gz
           fail_on_unmatched_files: true
