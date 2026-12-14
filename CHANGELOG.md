@@ -6,6 +6,7 @@ New header, and a signed installer.
 
 - The installer is signed with SpaceKidLabs' Apple Developer ID and notarized by Apple, so macOS opens it without the "unidentified developer" warning.
 - The SpaceKidLabs logo in the header, after GENDY with a thin line between, in the header's ink. The four dots before GENDY and the two description lines (A LIVING WAVEFORM / DYNAMIC STOCHASTIC SYNTHESIS) are gone.
+- The hint line in the middle of the footer (PLAY MIDI OR PRESS DRONE · SHIFT + DRAG FOR FINE CONTROL) is gone.
 
 The sound and the parameters are the same as 1.1.5.
 

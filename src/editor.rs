@@ -455,13 +455,6 @@ fn footer(ui: &Ui, page: &Page) {
         9.,
         MUTED,
     );
-    mono(
-        ui,
-        g.at(330., 669.),
-        "PLAY MIDI OR PRESS DRONE  ·  SHIFT + DRAG FOR FINE CONTROL",
-        9.,
-        MUTED,
-    );
     let peak = page.shared.peak.load(Ordering::Relaxed);
     let level = (20. * peak.max(0.000001).log10() + 60.) / 60.;
     for i in 0..24 {
