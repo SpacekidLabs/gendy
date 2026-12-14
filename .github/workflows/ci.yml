@@ -28,9 +28,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
-      - name: Test the egui-baseview patches (macOS mouse: Live + Cubase)
+      - name: "Test the egui-baseview patches (macOS mouse: Live + Cubase)"
         run: cargo test --locked -p egui-baseview
-      - name: Test the nih_plug_egui patch (one-click edits held open for the host)
+      - name: "Test the nih_plug_egui patch (one-click edits held open for the host)"
         run: cargo test --locked -p nih_plug_egui
       - name: MTS-ESP integration test (isolated test runtime)
         run: ./scripts/test-mts-integration.sh
