@@ -120,7 +120,7 @@ impl Browser {
     /// The floppy: save this sound as a preset.
     pub fn save_button(&mut self, ui: &mut Ui, p: &GendyParams, rect: Rect) {
         if icon_button(ui, rect, true, Icon::Floppy)
-            .on_hover_text("Save this sound as a preset")
+            .on_hover_text("Save this sound as a preset. Your presets are in the preset menu.")
             .clicked()
         {
             let name = match Self::chosen(p) {
@@ -210,7 +210,9 @@ impl Browser {
                 .selected_text(RichText::new(label).strong())
                 .show_ui(ui, |ui| {
                     self.entries(ui, p, setter, shared, &chosen);
-                });
+                })
+                .response
+                .on_hover_text("Presets: choose one, save, rename, or open the presets folder");
         });
         self.dialog(ui, p);
     }
@@ -240,15 +242,17 @@ impl Browser {
             }
         }
         ui.separator();
+        ui.weak("Your presets");
+        if self.names.is_empty() {
+            ui.weak("None yet: use Save as… below");
+        }
         for name in &self.names {
             let entry = Chosen::User(name.clone());
             if ui.selectable_label(*chosen == entry, name).clicked() {
                 pick = Some(entry);
             }
         }
-        if !self.names.is_empty() {
-            ui.separator();
-        }
+        ui.separator();
         if let Some(entry) = pick {
             self.choose(entry, p, setter, shared);
         }
@@ -267,7 +271,13 @@ impl Browser {
                 self.open(Dialog::Delete(name.clone()));
             }
         }
-        if ui.selectable_label(false, "Open folder").clicked() {
+        let folder = ui
+            .selectable_label(false, "Open presets folder")
+            .on_hover_text(format!(
+                "{}\nTo load a .gendy file from elsewhere, copy it into this folder.",
+                self.bank.folder().display()
+            ));
+        if folder.clicked() {
             self.open_folder();
         }
     }
@@ -279,11 +289,15 @@ impl Browser {
         let folder = self.bank.folder();
         let command = if cfg!(target_os = "macos") {
             "open"
+        } else if cfg!(windows) {
+            "explorer"
         } else {
             "xdg-open"
         };
+        // Not waited for here: a file manager may take its time, and the window would hang.
         let opened = std::fs::create_dir_all(folder)
-            .and_then(|()| std::process::Command::new(command).arg(folder).status());
+            .and_then(|()| std::process::Command::new(command).arg(folder).spawn())
+            .map(|mut child| std::thread::spawn(move || child.wait()));
         if opened.is_err() {
             self.message = format!("Couldn't open {}", folder.display());
         }

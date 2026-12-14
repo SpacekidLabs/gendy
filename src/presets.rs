@@ -98,36 +98,70 @@ pub fn to_json(params: &GendyParams, values: &[Value]) -> Json {
 }
 
 /// A folder of preset files. The file name is the preset's name, so presets are shared by
-/// copying files.
+/// copying files. Folders GENDY used before are still read, but never written.
 pub struct Bank {
     folder: PathBuf,
+    old: Vec<PathBuf>,
 }
 impl Bank {
     pub fn new(folder: PathBuf) -> Self {
-        Self { folder }
+        Self {
+            folder,
+            old: Vec::new(),
+        }
     }
     /// Apart from the plugin, so an update never touches it.
     pub fn of_the_user() -> Self {
-        // Windows sets no HOME: GENDY used to save into the temp folder there.
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        };
+        let home = var("HOME");
         #[cfg(target_os = "windows")]
-        if let Some(data) = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
         {
-            return Self::new(data.join("SpaceKidLabs").join("GENDY").join("Presets"));
+            // Windows sets no HOME: GENDY 1.1.0 and older saved into the temp folder there.
+            let data = var("APPDATA")
+                .or_else(|| var("USERPROFILE").map(|p| p.join("AppData").join("Roaming")))
+                .unwrap_or_else(std::env::temp_dir);
+            let before = home.unwrap_or_else(std::env::temp_dir);
+            Self {
+                folder: data.join("SpaceKidLabs").join("GENDY").join("Presets"),
+                old: vec![before.join(".local/share/GENDY/Presets")],
+            }
         }
-        let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-        Self::new(if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/GENDY/Presets")
-        } else {
-            home.join(".local/share/GENDY/Presets")
-        })
+        #[cfg(target_os = "macos")]
+        {
+            let home = home.unwrap_or_else(std::env::temp_dir);
+            Self::new(home.join("Library/Application Support/GENDY/Presets"))
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            // Like the other SpaceKidLabs tools; GENDY 1.1.6 and older used ~/.local/share/GENDY.
+            let home = home.unwrap_or_else(std::env::temp_dir);
+            let data = var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+            Self {
+                folder: data.join("SpaceKidLabs").join("GENDY").join("Presets"),
+                old: vec![home.join(".local/share/GENDY/Presets")],
+            }
+        }
     }
     pub fn folder(&self) -> &Path {
         &self.folder
     }
+    /// Where a preset is saved.
     fn path(&self, name: &str) -> PathBuf {
         self.folder.join(format!("{name}.{EXTENSION}"))
+    }
+    /// Where a preset is read from: the folder first, then the old ones.
+    fn places(&self, name: &str) -> impl Iterator<Item = PathBuf> + '_ {
+        let file = format!("{name}.{EXTENSION}");
+        std::iter::once(&self.folder)
+            .chain(&self.old)
+            .map(move |folder| folder.join(&file))
+    }
+    fn find(&self, name: &str) -> Option<PathBuf> {
+        self.places(name).find(|path| path.is_file())
     }
     /// A name that works as a file name everywhere.
     pub fn check_name(name: &str) -> Result<String, String> {
@@ -149,10 +183,10 @@ impl Bank {
     }
     /// Names, sorted. Empty when nothing has been saved yet.
     pub fn names(&self) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(&self.folder) else {
-            return Vec::new();
-        };
-        let mut names: Vec<String> = entries
+        let mut names: Vec<String> = std::iter::once(&self.folder)
+            .chain(&self.old)
+            .filter_map(|folder| fs::read_dir(folder).ok())
+            .flatten()
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|e| e == EXTENSION) && path.is_file())
@@ -160,10 +194,11 @@ impl Bank {
             .filter(|name| Self::check_name(name).as_deref() == Ok(name))
             .collect();
         names.sort_by_key(|name| (name.to_lowercase(), name.clone()));
+        names.dedup();
         names
     }
     pub fn exists(&self, name: &str) -> bool {
-        self.path(name).exists()
+        self.places(name).any(|path| path.exists())
     }
     /// Written next to its place and moved there, so a failure leaves the old file.
     pub fn save(&self, name: &str, preset: &Json, replace: bool) -> Result<(), String> {
@@ -185,7 +220,7 @@ impl Bank {
     }
     pub fn load(&self, name: &str) -> Result<Json, String> {
         let name = Self::check_name(name)?;
-        let path = self.path(&name);
+        let path = self.find(&name).unwrap_or_else(|| self.path(&name));
         let read = || -> io::Result<Json> {
             if fs::metadata(&path)?.len() > 1 << 20 {
                 return Err(io::Error::other("the file is too large"));
@@ -201,13 +236,35 @@ impl Bank {
         if to.to_lowercase() != from.to_lowercase() && self.exists(&to) {
             return Err("There is already a preset with this name.".into());
         }
-        fs::rename(self.path(&from), self.path(&to))
-            .map_err(|e| format!("Couldn't rename: {e}"))?;
+        let source = self.find(&from).unwrap_or_else(|| self.path(&from));
+        let target = self.path(&to);
+        // A preset from an old folder moves into the folder; maybe onto another disk.
+        let moved = || -> io::Result<()> {
+            fs::create_dir_all(&self.folder)?;
+            fs::rename(&source, &target).or_else(|_| {
+                if target.exists() {
+                    return Err(io::Error::other("there is already a file with this name"));
+                }
+                fs::copy(&source, &target)?;
+                fs::remove_file(&source)
+            })
+        };
+        moved().map_err(|e| format!("Couldn't rename: {e}"))?;
         Ok(to)
     }
+    /// From every folder, so no older copy shows up under the same name afterwards.
     pub fn delete(&self, name: &str) -> Result<(), String> {
         let name = Self::check_name(name)?;
-        fs::remove_file(self.path(&name)).map_err(|e| format!("Couldn't delete: {e}"))
+        let mut deleted = false;
+        for path in self.places(&name).filter(|path| path.is_file()) {
+            fs::remove_file(&path).map_err(|e| format!("Couldn't delete: {e}"))?;
+            deleted = true;
+        }
+        if deleted {
+            Ok(())
+        } else {
+            Err("Couldn't delete: the file is gone.".into())
+        }
     }
     /// The values of a preset for these parameters.
     pub fn values(&self, chosen: &Chosen, params: &GendyParams) -> Result<Vec<Value>, String> {
@@ -288,6 +345,43 @@ mod tests {
         assert_eq!(bank.names(), ["Ünder Glass"]);
         // No drafts stay behind.
         assert_eq!(fs::read_dir(bank.folder()).unwrap().count(), 1);
+    }
+    #[test]
+    fn presets_in_the_old_folder_still_work_and_new_ones_go_to_the_new() {
+        let (temp, _) = Temp::new("old");
+        let old = Bank::new(temp.0.join("GENDY/Presets"));
+        let bank = Bank {
+            folder: temp.0.join("SpaceKidLabs/GENDY/Presets"),
+            old: vec![old.folder().to_owned()],
+        };
+        let p = GendyParams::default();
+        let values = wild(&p);
+        old.save("before", &to_json(&p, &values), false).unwrap();
+        old.save("both", &to_json(&p, &values), false).unwrap();
+        assert!(bank.exists("before"));
+        assert!(bank.save("before", &json!({}), false).is_err());
+        bank.save("both", &to_json(&p, &values), true).unwrap();
+        bank.save("after", &to_json(&p, &values), false).unwrap();
+        assert_eq!(bank.names(), ["after", "before", "both"]);
+        assert!(same(
+            &values,
+            &bank.values(&Chosen::User("before".into()), &p).unwrap()
+        ));
+        assert!(!old.exists("after"));
+        // Renaming moves an old preset into the new folder.
+        assert_eq!(bank.rename("before", "moved").unwrap(), "moved");
+        assert!(!old.exists("before") && bank.path("moved").is_file());
+        // Deleting leaves no older copy behind.
+        bank.delete("both").unwrap();
+        assert!(!old.exists("both") && !bank.exists("both"));
+        assert_eq!(bank.names(), ["after", "moved"]);
+        // Nothing saved anywhere yet.
+        let (_empty, nothing) = Temp::new("none");
+        let nothing = Bank {
+            old: vec![nothing.folder().join("missing")],
+            ..nothing
+        };
+        assert!(nothing.names().is_empty() && nothing.load("x").is_err());
     }
     #[test]
     fn a_shared_file_works_under_its_file_name() {
