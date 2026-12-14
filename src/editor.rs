@@ -83,6 +83,97 @@ pub(crate) fn tinted_button(ui: &mut Ui, rect: Rect, label: &str, fill: Color32)
     );
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
+#[derive(Clone, Copy)]
+pub(crate) enum Icon {
+    Die,
+    Floppy,
+    Undo,
+}
+/// A button drawn as an icon instead of a word: the die, floppy and undo arrow from BIRD.
+pub(crate) fn icon_button(ui: &mut Ui, rect: Rect, enabled: bool, icon: Icon) -> Response {
+    let id = match icon {
+        Icon::Die => "icon-die",
+        Icon::Floppy => "icon-floppy",
+        Icon::Undo => "icon-undo",
+    };
+    let response = ui
+        .interact(rect, ui.id().with(id), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let fill = if response.is_pointer_button_down_on() {
+        MINT
+    } else if response.hovered() {
+        PANEL.gamma_multiply(0.95)
+    } else {
+        PANEL
+    };
+    surface(ui, rect, 9, fill);
+    let col = if enabled {
+        INK
+    } else {
+        INK.gamma_multiply(0.3)
+    };
+    let p = ui.painter();
+    let c = rect.center();
+    let size = 18.0 * rect.height() / 32.0;
+    let h = size / 2.0;
+    let st = Stroke::new(1.6, col);
+    match icon {
+        Icon::Die => {
+            p.rect_stroke(
+                Rect::from_center_size(c, vec2(size, size)),
+                4.,
+                st,
+                StrokeKind::Inside,
+            );
+            let d = size * 0.26;
+            for (dx, dy) in [(-d, -d), (d, -d), (0., 0.), (-d, d), (d, d)] {
+                p.circle_filled(c + vec2(dx, dy), size * 0.085, col);
+            }
+        }
+        Icon::Floppy => {
+            let pts = [
+                (-h, -h),
+                (h * 0.45, -h),
+                (h, -h * 0.45),
+                (h, h),
+                (-h, h),
+                (-h, -h),
+            ]
+            .iter()
+            .map(|&(x, y)| c + vec2(x, y))
+            .collect();
+            p.add(Shape::line(pts, st));
+            p.rect_filled(
+                Rect::from_min_size(c + vec2(-h * 0.5, -h), vec2(h * 0.9, h * 0.6)),
+                0.,
+                col,
+            );
+            p.rect_stroke(
+                Rect::from_min_size(c + vec2(-h * 0.6, h * 0.15), vec2(h * 1.2, h * 0.85)),
+                0.,
+                st,
+                StrokeKind::Inside,
+            );
+        }
+        Icon::Undo => {
+            let r = size * 0.4;
+            let arc: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.1 - 1.3 * i as f32 / 20.);
+                    c + vec2(r * a.cos(), 2. - r * a.sin())
+                })
+                .collect();
+            let tip = arc[0];
+            let st = Stroke::new(1.8, col);
+            p.add(Shape::line(arc, st));
+            p.add(Shape::line(
+                vec![tip + vec2(-4., -5.), tip, tip + vec2(5., -3.)],
+                st,
+            ));
+        }
+    }
+    response
+}
 pub(crate) fn button(ui: &mut Ui, rect: Rect, label: &str, active: bool) -> Response {
     tinted_button(ui, rect, label, if active { MINT } else { PANEL })
 }
@@ -366,12 +457,14 @@ impl EditorView {
                 g.rect(724., 24., 30., 32.),
             ],
         );
+        self.browser
+            .save_button(ui, page.p, g.rect(770., 24., 40., 32.));
         self.browser.chance(
             ui,
             page.p,
             page.setter,
             page.shared,
-            [g.rect(770., 24., 78., 32.), g.rect(856., 24., 58., 32.)],
+            [g.rect(818., 24., 40., 32.), g.rect(866., 24., 40., 32.)],
         );
         tinted_button(ui, g.rect(940., 24., 32., 32.), "?", BG).on_hover_text(
             "GENDY · A living waveform\nPlay MIDI, or press Drone: it holds the last note you played.\nDrag the mutation field to change time and amplitude drift.\nDrag or scroll knobs; Shift gives fine control. Double-click resets.\nDetail has the walk macros, the second oscillator and the playing settings.",

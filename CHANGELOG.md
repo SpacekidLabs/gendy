@@ -6,6 +6,7 @@ New header, and a signed installer.
 
 - The installer is signed with SpaceKidLabs' Apple Developer ID and notarized by Apple, so macOS opens it without the "unidentified developer" warning.
 - The SpaceKidLabs logo in the header, after GENDY with a thin line between, in the header's ink. The four dots before GENDY and the two description lines (A LIVING WAVEFORM / DYNAMIC STOCHASTIC SYNTHESIS) are gone.
+- Icons in the header, like BIRD: a floppy saves the sound as a preset (before, Save was only in the preset menu), a die finds a random sound (was RANDOM), and an arrow goes back to the sound before (was BACK).
 - A tidier Detail page: one WALK panel holds Smoothness and Range for both oscillators and draws both walks in one picture (oscillator 1 green, oscillator 2 coral). Oscillator Two keeps its own sound knobs, with the walk types and Freeze beside them. Shorter labels (Wheel, Velocity, Squeeze, Bend, RESTART ON EACH NOTE, EVEN ACROSS PITCH); the explanation lines moved into the hover hints.
 - The hint line in the middle of the footer (PLAY MIDI OR PRESS DRONE · SHIFT + DRAG FOR FINE CONTROL) is gone.
 

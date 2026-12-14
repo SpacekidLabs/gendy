@@ -1,6 +1,6 @@
 //! The preset menu: factory sounds, your own, and what you can do with them.
 use crate::{
-    editor::{button, CORAL},
+    editor::{button, icon_button, Icon, CORAL},
     presets::{to_json, Bank, Chosen},
     sound::{self, History, Value},
     GendyParams, Shared,
@@ -95,10 +95,9 @@ impl Browser {
         shared: &Shared,
         [random, back]: [Rect; 2],
     ) {
-        if button(ui, random, "RANDOM", false)
-            .on_hover_text("Find a new sound. Output and the playing settings stay.")
-            .clicked()
-        {
+        let r = icon_button(ui, random, true, Icon::Die)
+            .on_hover_text("Find a new sound. Output and the playing settings stay.");
+        if r.clicked() {
             self.history.push(sound::current(p), Self::chosen(p));
             let seed = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -106,9 +105,11 @@ impl Browser {
             sound::apply(setter, &p.sound(&random_sound(seed)));
             shared.restart.store(true, Ordering::Relaxed);
         }
-        let response = ui.add_enabled_ui(!self.history.is_empty(), |ui| {
-            button(ui, back, "BACK", false)
-                .on_hover_text("Back to the sound before RANDOM. Press again to go further back.")
+        let enabled = !self.history.is_empty();
+        let response = ui.add_enabled_ui(enabled, |ui| {
+            icon_button(ui, back, enabled, Icon::Undo).on_hover_text(
+                "Back to the sound before the last roll. Press again to go further back.",
+            )
         });
         if response.inner.clicked() {
             if let Some((values, chosen)) = self.history.pop() {
@@ -116,6 +117,19 @@ impl Browser {
                 shared.restart.store(true, Ordering::Relaxed);
                 self.remember(p, chosen);
             }
+        }
+    }
+    /// The floppy: save this sound as a preset.
+    pub fn save_button(&mut self, ui: &mut Ui, p: &GendyParams, rect: Rect) {
+        if icon_button(ui, rect, true, Icon::Floppy)
+            .on_hover_text("Save this sound as a preset")
+            .clicked()
+        {
+            let name = match Self::chosen(p) {
+                Chosen::User(name) => name,
+                Chosen::Factory(_) => String::new(),
+            };
+            self.open(Dialog::Save(name));
         }
     }
     /// The menu between the two arrows.
