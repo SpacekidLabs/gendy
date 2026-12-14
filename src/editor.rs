@@ -99,14 +99,12 @@ pub(crate) fn icon_button(ui: &mut Ui, rect: Rect, enabled: bool, icon: Icon) ->
     let response = ui
         .interact(rect, ui.id().with(id), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    let fill = if response.is_pointer_button_down_on() {
-        MINT
-    } else if response.hovered() {
-        PANEL.gamma_multiply(0.95)
-    } else {
-        PANEL
-    };
-    surface(ui, rect, 9, fill);
+    // The icons share one box (see EditorView::header): only a soft fill shows the press.
+    if response.is_pointer_button_down_on() {
+        ui.painter().rect_filled(rect.shrink(4.), 6, MINT);
+    } else if response.hovered() && enabled {
+        ui.painter().rect_filled(rect.shrink(4.), 6, GRID);
+    }
     let col = if enabled {
         INK
     } else {
@@ -446,28 +444,30 @@ impl EditorView {
             Stroke::new(1., INK.gamma_multiply(0.45)),
         );
         spacekidlabs(ui, g.at(rule_x + 11., cy), 0.38, INK);
+        // ◀ preset ▶ in one box, then Save / Random / Back in one box (top bar round A).
         self.browser.menu(
             ui,
             page.p,
             page.setter,
             page.shared,
-            [
-                g.rect(490., 24., 30., 32.),
-                g.rect(528., 24., 188., 32.),
-                g.rect(724., 24., 30., 32.),
-            ],
+            g.rect(490., 24., 264., 32.),
         );
+        let icons = g.rect(770., 24., 132., 32.);
+        surface(ui, icons, 9, PANEL);
+        for x in [814., 858.] {
+            ui.painter().line_segment(
+                [g.at(x, 30.), g.at(x, 50.)],
+                Stroke::new(1.2, INK.gamma_multiply(0.35)),
+            );
+        }
         self.browser
-            .save_button(ui, page.p, g.rect(770., 24., 40., 32.));
+            .save_button(ui, page.p, g.rect(770., 24., 44., 32.));
         self.browser.chance(
             ui,
             page.p,
             page.setter,
             page.shared,
-            [g.rect(818., 24., 40., 32.), g.rect(866., 24., 40., 32.)],
-        );
-        tinted_button(ui, g.rect(940., 24., 32., 32.), "?", BG).on_hover_text(
-            "GENDY · A living waveform\nPlay MIDI, or press Drone: it holds the last note you played.\nDrag the mutation field to change time and amplitude drift.\nDrag or scroll knobs; Shift gives fine control. Double-click resets.\nDetail has the walk macros, the second oscillator and the playing settings.",
+            [g.rect(814., 24., 44., 32.), g.rect(858., 24., 44., 32.)],
         );
     }
     fn toolbar(&mut self, ui: &mut Ui, page: &Page) {

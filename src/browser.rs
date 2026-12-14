@@ -1,6 +1,6 @@
 //! The preset menu: factory sounds, your own, and what you can do with them.
 use crate::{
-    editor::{button, icon_button, Icon, CORAL},
+    editor::{icon_button, surface, Icon, BG, CORAL, GRID, INK},
     presets::{to_json, Bank, Chosen},
     sound::{self, History, Value},
     GendyParams, Shared,
@@ -106,12 +106,10 @@ impl Browser {
             shared.restart.store(true, Ordering::Relaxed);
         }
         let enabled = !self.history.is_empty();
-        let response = ui.add_enabled_ui(enabled, |ui| {
-            icon_button(ui, back, enabled, Icon::Undo).on_hover_text(
-                "Back to the sound before the last roll. Press again to go further back.",
-            )
-        });
-        if response.inner.clicked() {
+        let response = icon_button(ui, back, enabled, Icon::Undo).on_hover_text(
+            "Back to the sound before the last roll. Press again to go further back.",
+        );
+        if enabled && response.clicked() {
             if let Some((values, chosen)) = self.history.pop() {
                 sound::apply(setter, &values);
                 shared.restart.store(true, Ordering::Relaxed);
@@ -132,33 +130,81 @@ impl Browser {
             self.open(Dialog::Save(name));
         }
     }
-    /// The menu between the two arrows.
+    /// ◀ preset ▶ in one box; the name opens the menu.
     pub fn menu(
         &mut self,
         ui: &mut Ui,
         p: &GendyParams,
         setter: &ParamSetter,
         shared: &Shared,
-        [back, menu, next]: [Rect; 3],
+        r: Rect,
     ) {
         if self.listed.is_none() {
             self.refresh();
         }
-        for (r, label, by, hint) in [
-            (back, "◀", -1, "Previous preset"),
-            (next, "▶", 1, "Next preset"),
+        surface(ui, r, 9, BG);
+        let aw = 30.;
+        for (ar, glyph, by, hint) in [
+            (
+                Rect::from_min_size(r.min, vec2(aw, r.height())),
+                "◀",
+                -1,
+                "Previous preset",
+            ),
+            (
+                Rect::from_min_size(pos2(r.right() - aw, r.top()), vec2(aw, r.height())),
+                "▶",
+                1,
+                "Next preset",
+            ),
         ] {
-            if button(ui, r, label, false).on_hover_text(hint).clicked() {
+            let response = ui
+                .interact(ar, ui.id().with(glyph), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(hint);
+            if response.hovered() {
+                ui.painter().rect_filled(ar.shrink(4.), 6, GRID);
+            }
+            ui.painter().text(
+                ar.center(),
+                Align2::CENTER_CENTER,
+                glyph,
+                FontId::proportional(11.),
+                INK,
+            );
+            if response.clicked() {
                 self.refresh();
                 let chosen = Self::chosen(p).step(by, &self.names);
                 self.choose(chosen, p, setter, shared);
             }
         }
+        for x in [r.left() + aw, r.right() - aw] {
+            ui.painter().line_segment(
+                [pos2(x, r.top() + 6.), pos2(x, r.bottom() - 6.)],
+                Stroke::new(1.2, INK.gamma_multiply(0.35)),
+            );
+        }
         let label = self.label(p);
         let chosen = Self::chosen(p);
-        ui.scope_builder(UiBuilder::new().max_rect(menu), |ui| {
+        let middle = Rect::from_min_max(
+            pos2(r.left() + aw + 2., r.top() + 1.),
+            pos2(r.right() - aw - 2., r.bottom() - 1.),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(middle), |ui| {
+            // The box above is the frame: the combo box draws none of its own.
+            let visuals = ui.visuals_mut();
+            for widget in [
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+                &mut visuals.widgets.open,
+            ] {
+                widget.bg_stroke = Stroke::NONE;
+                widget.bg_fill = Color32::TRANSPARENT;
+                widget.weak_bg_fill = Color32::TRANSPARENT;
+            }
             ComboBox::from_id_salt("presets")
-                .width(menu.width())
+                .width(middle.width())
                 .height(420.)
                 .truncate()
                 .selected_text(RichText::new(label).strong())
