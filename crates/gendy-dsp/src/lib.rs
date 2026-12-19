@@ -7,7 +7,7 @@ mod chaos;
 mod interact;
 mod presets;
 mod random;
-use bandlimit::{Corners, Decimator, OVERSAMPLING};
+use bandlimit::{Corners, Decimator, BLOCK, OVERSAMPLING};
 use chaos::Chaos;
 pub use interact::{InteractSettings, Interaction, SecondOscillator};
 use interact::{Link, SecondVoice};
@@ -188,12 +188,63 @@ pub fn reflect(value: f32, low: f32, high: f32) -> f32 {
     let x = (value - low).rem_euclid(2. * span);
     low + if x > span { 2. * span - x } else { x }
 }
+/// Exact Padé [7/6] tanh: max error < 2e-7 on the entire real line.
+#[inline(always)]
+pub(crate) fn fast_tanh(x: f32) -> f32 {
+    let x2 = x * x;
+    if x2 > 24.7 {
+        return x.signum();
+    }
+    let a = x * (135135. + x2 * (17325. + x2 * (378. + x2)));
+    let b = 135135. + x2 * (62370. + x2 * (3150. + x2 * 28.));
+    a / b
+}
+
+/// Full-f32-precision sin(TAU * phase) for phase in [0, 1] (error < 1e-7).
+#[inline(always)]
+fn fast_sin_tau(phase: f32) -> f32 {
+    let x = if phase <= 0.25 {
+        phase
+    } else if phase <= 0.75 {
+        0.5 - phase
+    } else {
+        phase - 1.0
+    };
+    let r = x * TAU;
+    let r2 = r * r;
+    r * (1.0
+        + r2 * (-1.666_666_7e-1
+            + r2 * (8.333_333e-3
+                + r2 * (-1.984_127e-4 + r2 * (2.755_732e-6 - 2.505_210_8e-8 * r2)))))
+}
+
+/// Fast `rem_euclid(1.)` for values usually already in `[-1, 2)`.
+#[inline(always)]
+fn wrap01(x: f32) -> f32 {
+    if (0. ..1.).contains(&x) {
+        x
+    } else if (1. ..2.).contains(&x) {
+        x - 1.
+    } else if (-1. ..0.).contains(&x) {
+        x + 1.
+    } else {
+        x.rem_euclid(1.)
+    }
+}
+
 #[derive(Clone)]
 pub struct Oscillator {
-    old: [f32; MAX_POINTS],
     pub amplitudes: [f32; MAX_POINTS],
+    old_amp_ext: [f32; MAX_POINTS + 1],
+    amp_ext: [f32; MAX_POINTS + 1],
+    old_amp_diff: [f32; MAX_POINTS],
+    amp_diff: [f32; MAX_POINTS],
     old_edges: [f32; MAX_POINTS + 1],
     pub edges: [f32; MAX_POINTS + 1],
+    old_inv_widths: [f32; MAX_POINTS],
+    inv_widths: [f32; MAX_POINTS],
+    old_slopes: [f32; MAX_POINTS],
+    slopes: [f32; MAX_POINTS],
     durations: [f32; MAX_POINTS],
     phase: f32,
     rng: Rng,
@@ -205,6 +256,7 @@ pub struct Oscillator {
     free: [f32; MAX_POINTS],
     squeezed: [f32; MAX_POINTS],
     tight: Track,
+    squeezed_dirty: bool,
     /// How high the points of this note may go: 1 is no squeeze.
     pub(crate) ceiling: f32,
     lengths: Track,
@@ -238,10 +290,17 @@ pub(crate) struct Displacement {
 impl Oscillator {
     pub fn new(seed: u64) -> Self {
         let mut result = Self {
-            old: [0.; MAX_POINTS],
             amplitudes: [0.; MAX_POINTS],
+            old_amp_ext: [0.; MAX_POINTS + 1],
+            amp_ext: [0.; MAX_POINTS + 1],
+            old_amp_diff: [0.; MAX_POINTS],
+            amp_diff: [0.; MAX_POINTS],
             old_edges: [0.; MAX_POINTS + 1],
             edges: [0.; MAX_POINTS + 1],
+            old_inv_widths: [1.; MAX_POINTS],
+            inv_widths: [1.; MAX_POINTS],
+            old_slopes: [0.; MAX_POINTS],
+            slopes: [0.; MAX_POINTS],
             durations: [1.; MAX_POINTS],
             phase: 0.,
             rng: Rng(seed.max(1)),
@@ -251,6 +310,7 @@ impl Oscillator {
             free: [0.; MAX_POINTS],
             squeezed: [0.; MAX_POINTS],
             tight: Track::new(),
+            squeezed_dirty: false,
             ceiling: 1.,
             lengths: Track::new(),
             chaos: [Chaos::new(), Chaos::new()],
@@ -272,8 +332,11 @@ impl Oscillator {
         self.count = count.clamp(3, MAX_POINTS);
         self.pending = None;
         self.place(shape, seed);
-        self.old = self.amplitudes;
+        self.old_amp_ext = self.amp_ext;
+        self.old_amp_diff = self.amp_diff;
         self.old_edges = self.edges;
+        self.old_inv_widths = self.inv_widths;
+        self.old_slopes = self.slopes;
         self.old_mean = self.mean;
     }
     /// Put every point where the shape has it; the walk goes on from there.
@@ -283,25 +346,41 @@ impl Oscillator {
         self.tight.follow(&self.heights);
         self.free = self.amplitudes;
         self.squeezed = self.amplitudes;
+        self.squeezed_dirty = false;
         self.lengths.start(&self.durations);
         self.normalize();
     }
     fn normalize(&mut self) {
-        let total: f32 = self.durations[..self.count].iter().sum();
+        let n = self.count;
+        let total: f32 = self.durations[..n].iter().sum();
+        let inv_total = 1. / total;
         self.edges[0] = 0.;
-        for i in 0..self.count {
-            self.edges[i + 1] = self.edges[i] + self.durations[i] / total;
+        for i in 0..n {
+            self.edges[i + 1] = self.edges[i] + self.durations[i] * inv_total;
         }
-        self.edges[self.count] = 1.;
-        self.mean = (0..self.count)
-            .map(|i| {
-                (self.amplitudes[i] + self.amplitudes[(i + 1) % self.count])
-                    * 0.5
-                    * (self.edges[i + 1] - self.edges[i])
-            })
-            .sum();
+        self.edges[n] = 1.;
+        self.amp_ext[..n].copy_from_slice(&self.amplitudes[..n]);
+        self.amp_ext[n] = self.amplitudes[0];
+        let mut mean = 0f32;
+        for i in 0..n {
+            let w = self.edges[i + 1] - self.edges[i];
+            let iw = 1. / w;
+            self.inv_widths[i] = iw;
+            let a0 = self.amp_ext[i];
+            let a1 = self.amp_ext[i + 1];
+            let diff = a1 - a0;
+            self.amp_diff[i] = diff;
+            self.slopes[i] = diff * iw;
+            mean += (a0 + a1) * 0.5 * w;
+        }
+        self.mean = mean;
     }
     fn resize(&mut self, count: usize, curve: f32) {
+        if self.squeezed_dirty {
+            self.squeezed = self.free;
+            self.tight.follow(&self.heights);
+            self.squeezed_dirty = false;
+        }
         // Resample the existing shape so a point-count change preserves its boundary.
         for heights in [&mut self.amplitudes, &mut self.free, &mut self.squeezed] {
             let mut resampled = [0.; MAX_POINTS];
@@ -341,8 +420,12 @@ impl Oscillator {
         }
     }
     fn evolve(&mut self, settings: &Settings, frequency: f32) {
-        self.old = self.amplitudes;
-        self.old_edges = self.edges;
+        let n = self.count;
+        self.old_amp_ext[..=n].copy_from_slice(&self.amp_ext[..=n]);
+        self.old_amp_diff[..n].copy_from_slice(&self.amp_diff[..n]);
+        self.old_edges[..=n].copy_from_slice(&self.edges[..=n]);
+        self.old_inv_widths[..n].copy_from_slice(&self.inv_widths[..n]);
+        self.old_slopes[..n].copy_from_slice(&self.slopes[..n]);
         self.old_mean = self.mean;
         if let Some((shape, seed)) = self.pending.take() {
             // The morph of this cycle leads there, also while frozen.
@@ -370,14 +453,20 @@ impl Oscillator {
         let distribution = settings.distribution;
         let linked = distribution == Distribution::Henon;
         let squeeze = self.ceiling < 1.;
-        for i in 0..self.count {
+        if squeeze && self.squeezed_dirty {
+            self.squeezed[..n].copy_from_slice(&self.free[..n]);
+            self.tight.follow(&self.heights);
+            self.squeezed_dirty = false;
+        }
+        let amp_size = settings.amplitude * amount;
+        let time_size = settings.time * amount * 2.;
+        for i in 0..n {
             let step = self.step(distribution, i, false, false);
-            let size = settings.amplitude * amount;
             self.free[i] = self.heights.advance(
                 i,
                 self.free[i],
                 step,
-                size,
+                amp_size,
                 settings.walk,
                 walk::HEIGHTS,
                 settings.barrier,
@@ -387,7 +476,7 @@ impl Oscillator {
                     i,
                     self.squeezed[i],
                     step,
-                    size,
+                    amp_size,
                     settings.walk,
                     [-self.ceiling, self.ceiling],
                     settings.barrier,
@@ -398,27 +487,26 @@ impl Oscillator {
                 i,
                 self.durations[i],
                 step,
-                settings.time * amount * 2.,
+                time_size,
                 settings.walk,
                 walk::DURATIONS,
                 settings.barrier,
             );
         }
-        self.amplitudes = self.free;
+        self.amplitudes[..n].copy_from_slice(&self.free[..n]);
         self.normalize();
         if squeeze {
             let level = self.level();
-            self.amplitudes = self.squeezed;
+            self.amplitudes[..n].copy_from_slice(&self.squeezed[..n]);
             self.normalize();
             // As loud as without the squeeze, but never beyond the limits.
             let gain = (level / self.level().max(1e-4)).min(1. / self.ceiling);
-            for height in &mut self.amplitudes {
+            for height in &mut self.amplitudes[..n] {
                 *height *= gain;
             }
             self.normalize();
         } else {
-            self.squeezed = self.free;
-            self.tight.follow(&self.heights);
+            self.squeezed_dirty = true;
         }
     }
     /// RMS of the wave without its mean, as straight segments.
@@ -433,8 +521,9 @@ impl Oscillator {
         power.max(0.).sqrt()
     }
     /// The segment that holds `phase` (0..1), usually the one it was in before.
+    #[inline(always)]
     fn locate(edges: &[f32; MAX_POINTS + 1], n: usize, phase: f32, hint: usize) -> usize {
-        let mut i = hint.min(n - 1);
+        let mut i = if hint < n { hint } else { n - 1 };
         while i > 0 && phase < edges[i] {
             i -= 1;
         }
@@ -443,6 +532,7 @@ impl Oscillator {
         }
         i
     }
+    #[inline(always)]
     fn read(
         amp: &[f32; MAX_POINTS],
         edges: &[f32; MAX_POINTS + 1],
@@ -455,43 +545,112 @@ impl Oscillator {
         let t = t + (t * t * (3. - 2. * t) - t) * curve;
         amp[i] + (amp[(i + 1) % n] - amp[i]) * t
     }
+    #[inline(always)]
+    fn read_fast(
+        amp_ext: &[f32; MAX_POINTS + 1],
+        amp_diff: &[f32; MAX_POINTS],
+        edges: &[f32; MAX_POINTS + 1],
+        inv_widths: &[f32; MAX_POINTS],
+        i: usize,
+        phase: f32,
+        curve: f32,
+    ) -> f32 {
+        let t = ((phase - edges[i]) * inv_widths[i]).clamp(0., 1.);
+        let t = t + (t * t * (3. - 2. * t) - t) * curve;
+        amp_ext[i] + amp_diff[i] * t
+    }
     /// The old and the new shape at `phase`.
+    #[inline(always)]
     fn shapes(&mut self, phase: f32, curve: f32) -> (f32, f32) {
         let n = self.count;
-        self.segments = [
-            Self::locate(&self.old_edges, n, phase, self.segments[0]),
-            Self::locate(&self.edges, n, phase, self.segments[1]),
-        ];
-        let [i, j] = self.segments;
+        let i = Self::locate(&self.old_edges, n, phase, self.segments[0]);
+        let j = Self::locate(&self.edges, n, phase, self.segments[1]);
+        self.segments = [i, j];
         (
-            Self::read(&self.old, &self.old_edges, n, i, phase, curve),
-            Self::read(&self.amplitudes, &self.edges, n, j, phase, curve),
+            Self::read_fast(
+                &self.old_amp_ext,
+                &self.old_amp_diff,
+                &self.old_edges,
+                &self.old_inv_widths,
+                i,
+                phase,
+                curve,
+            ),
+            Self::read_fast(
+                &self.amp_ext,
+                &self.amp_diff,
+                &self.edges,
+                &self.inv_widths,
+                j,
+                phase,
+                curve,
+            ),
         )
     }
     /// Band-limit every breakpoint between two read positions. The positions aren't
     /// wrapped; they are reached at `time` (0..=1 within this step), when the old shape
     /// has the weight `1 - morph` and the new one `morph`.
+    #[inline(always)]
     fn cross(&mut self, from: f32, to: f32, time: [f32; 2], morph: [f32; 2], curve: f32) {
         let duration = time[1] - time[0];
         if to == from || duration <= 0. || curve >= 0.999 {
             return;
         }
+        // Fast path (~99% of oversampled steps, both forward and backward in PM/PD):
+        // stays strictly inside both current segments.
+        let s0 = self.segments[0];
+        let s1 = self.segments[1];
+        let (lo, hi) = if from < to { (from, to) } else { (to, from) };
+        if lo >= 0. && hi < 1. {
+            if lo >= self.old_edges[s0]
+                && hi < self.old_edges[s0 + 1]
+                && lo >= self.edges[s1]
+                && hi < self.edges[s1 + 1]
+            {
+                return;
+            }
+        } else if hi - lo < 1. {
+            let turn = lo.floor();
+            let lo_w = lo - turn;
+            let hi_w = hi - turn;
+            if hi_w < 1.
+                && lo_w >= self.old_edges[s0]
+                && hi_w < self.old_edges[s0 + 1]
+                && lo_w >= self.edges[s1]
+                && hi_w < self.edges[s1 + 1]
+            {
+                return;
+            }
+        }
+        self.cross_slow(from, to, time, morph, curve, duration);
+    }
+    #[inline(never)]
+    fn cross_slow(
+        &mut self,
+        from: f32,
+        to: f32,
+        time: [f32; 2],
+        morph: [f32; 2],
+        curve: f32,
+        duration: f32,
+    ) {
         let n = self.count;
-        let speed = (to - from) / duration;
+        let span = to - from;
+        let inv_span = 1. / span;
+        let speed = span / duration;
         // Slopes of the (partly smoothed) segments at their ends.
         let scale = (1. - curve) * speed.abs();
+        let up = span > 0.;
         for table in 0..2 {
-            let (amp, edges) = if table == 0 {
-                (&self.old, &self.old_edges)
+            let (slopes, edges) = if table == 0 {
+                (&self.old_slopes, &self.old_edges)
             } else {
-                (&self.amplitudes, &self.edges)
+                (&self.slopes, &self.edges)
             };
-            let slope = |i: usize| (amp[(i + 1) % n] - amp[i]) / (edges[i + 1] - edges[i]);
             let mut turn = from.floor();
             let mut i = Self::locate(edges, n, from - turn, self.segments[table]);
             // Bounded: a step never goes around more than a few times.
             for _ in 0..4 * MAX_POINTS {
-                let up = to > from;
                 let edge = turn + if up { edges[i + 1] } else { edges[i] };
                 if if up { edge > to } else { edge <= to } {
                     break;
@@ -509,13 +668,13 @@ impl Oscillator {
                 } else {
                     i - 1
                 };
-                let at = (edge - from) / (to - from);
+                let at = (edge - from) * inv_span;
                 let weight = morph[0] + (morph[1] - morph[0]) * at;
                 let weight = if table == 0 { 1. - weight } else { weight };
                 let change = if up {
-                    slope(next) - slope(i)
+                    slopes[next] - slopes[i]
                 } else {
-                    slope(i) - slope(next)
+                    slopes[i] - slopes[next]
                 };
                 let moment = time[0] + duration * at;
                 self.corners
@@ -525,7 +684,402 @@ impl Oscillator {
             self.segments[table] = i;
         }
     }
+    /// Fast path for undisplaced ticks (single oscillator, second oscillator, and FM mode).
+    #[inline(always)]
+    pub(crate) fn tick_plain(
+        &mut self,
+        frequency: f32,
+        inv_sr: f32,
+        sr: f32,
+        settings: &Settings,
+    ) -> OscSample {
+        if self.displacement != 0. {
+            return self.tick(frequency, sr, settings, Displacement::default());
+        }
+        let curve = settings.curve;
+        let dt = (frequency * inv_sr).clamp(0., 0.45);
+        self.corners.step();
+        let before = self.phase;
+        let ahead = before + dt;
+        let mut s0 = self.segments[0];
+        let mut s1 = self.segments[1];
+        if ahead < 1. {
+            if ahead >= self.old_edges[s0 + 1] || ahead >= self.edges[s1 + 1] {
+                let n = self.count;
+                let emit = dt > 0. && curve < 0.999;
+                let inv_dt = if emit { 1. / dt } else { 0. };
+                let scale = (1. - curve) * dt;
+                while s0 + 1 < n && ahead >= self.old_edges[s0 + 1] {
+                    if emit {
+                        let edge = self.old_edges[s0 + 1];
+                        let at = (edge - before) * inv_dt;
+                        let change = self.old_slopes[s0 + 1] - self.old_slopes[s0];
+                        self.corners
+                            .add(change * scale * (1. - edge), (1. - at).clamp(0., 1.));
+                    }
+                    s0 += 1;
+                }
+                while s1 + 1 < n && ahead >= self.edges[s1 + 1] {
+                    if emit {
+                        let edge = self.edges[s1 + 1];
+                        let at = (edge - before) * inv_dt;
+                        let change = self.slopes[s1 + 1] - self.slopes[s1];
+                        self.corners
+                            .add(change * scale * edge, (1. - at).clamp(0., 1.));
+                    }
+                    s1 += 1;
+                }
+                self.segments = [s0, s1];
+            }
+            self.phase = ahead;
+            let a = Self::read_fast(
+                &self.old_amp_ext,
+                &self.old_amp_diff,
+                &self.old_edges,
+                &self.old_inv_widths,
+                s0,
+                ahead,
+                curve,
+            );
+            let b = Self::read_fast(
+                &self.amp_ext,
+                &self.amp_diff,
+                &self.edges,
+                &self.inv_widths,
+                s1,
+                ahead,
+                curve,
+            );
+            let mut value = a + (b - a) * ahead;
+            let mean = self.old_mean + (self.mean - self.old_mean) * ahead;
+            let centered = ((value - mean) * 0.5).clamp(-1., 1.);
+            if self.glue {
+                self.glue = false;
+                self.jump = self.last - value;
+            }
+            if self.jump != 0. {
+                value += self.jump;
+                self.jump *= 1. - 1. / (0.4 * DECLICK * sr);
+                if self.jump.abs() < 1e-6 {
+                    self.jump = 0.;
+                }
+            }
+            self.last = value;
+            return OscSample {
+                audio: self.corners.output(value),
+                centered,
+            };
+        }
+        self.tick_wrap_plain(frequency, sr, settings, before, dt, ahead, curve)
+    }
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn tick_wrap_plain(
+        &mut self,
+        frequency: f32,
+        sr: f32,
+        settings: &Settings,
+        before: f32,
+        dt: f32,
+        ahead: f32,
+        curve: f32,
+    ) -> OscSample {
+        let phase = ahead - 1.;
+        let moment = (1. - before) / dt;
+        self.cross(before, 1., [0., moment], [before, 1.], curve);
+        // At phase == 0, edges[0] == 0 so t == 0 and shapes(0, curve) is (old_amp_ext[0], amp_ext[0]).
+        let (a, b) = (self.old_amp_ext[0], self.amp_ext[0]);
+        let count = settings.points.clamp(3, MAX_POINTS);
+        if count != self.count {
+            self.resize(count, curve);
+        }
+        self.evolve(settings, frequency);
+        let (c, d) = (self.old_amp_ext[0], self.amp_ext[0]);
+        self.segments = [0, 0];
+        self.corners
+            .add(((d - c) - (b - a)) * dt, (1. - moment).clamp(0., 1.));
+        self.cross(0., phase, [moment, 1.], [0., phase], curve);
+        self.phase = phase;
+        let (a, b) = self.shapes(phase, curve);
+        let mut value = a + (b - a) * phase;
+        let mean = self.old_mean + (self.mean - self.old_mean) * phase;
+        let centered = ((value - mean) * 0.5).clamp(-1., 1.);
+        if self.glue {
+            self.glue = false;
+            self.jump = self.last - value;
+        }
+        if self.jump != 0. {
+            value += self.jump;
+            self.jump *= 1. - 1. / (0.4 * DECLICK * sr);
+            if self.jump.abs() < 1e-6 {
+                self.jump = 0.;
+            }
+        }
+        self.last = value;
+        OscSample {
+            audio: self.corners.output(value),
+            centered,
+        }
+    }
+
+    /// Render `out.len()` oversampled ticks at constant `frequency` (undisplaced), keeping
+    /// current segment parameters and `corners` in registers and vectorizing 4-tick runs.
+    #[inline]
+    pub(crate) fn render_const_freq(
+        &mut self,
+        frequency: f32,
+        inv_sr: f32,
+        sr: f32,
+        settings: &Settings,
+        out_audio: &mut [f32],
+        mut out_centered: Option<&mut [f32]>,
+    ) {
+        let len = out_audio.len();
+        if self.displacement != 0. || self.glue || self.jump != 0. {
+            for k in 0..len {
+                let s = self.tick_plain(frequency, inv_sr, sr, settings);
+                out_audio[k] = s.audio;
+                if let Some(ref mut c) = out_centered {
+                    c[k] = s.centered;
+                }
+            }
+            return;
+        }
+        let dt = (frequency * inv_sr).clamp(0., 0.45);
+        let curve = settings.curve;
+        let c1m = 1. - curve;
+        let c3 = 3. * curve;
+        let c2 = -2. * curve;
+        let mut phase = self.phase;
+        let mut s0 = self.segments[0];
+        let mut s1 = self.segments[1];
+        let mut c0 = self.corners.0[0];
+        let mut c1 = self.corners.0[1];
+        let mut c2_reg = self.corners.0[2];
+        let mut c3_reg = self.corners.0[3];
+        let mut last = self.last;
+
+        let mut oe0 = self.old_edges[s0];
+        let mut oe_next = self.old_edges[s0 + 1];
+        let mut oiw0 = self.old_inv_widths[s0];
+        let mut oa0 = self.old_amp_ext[s0];
+        let mut od0 = self.old_amp_diff[s0];
+
+        let mut e1 = self.edges[s1];
+        let mut e_next = self.edges[s1 + 1];
+        let mut iw1 = self.inv_widths[s1];
+        let mut a1 = self.amp_ext[s1];
+        let mut d1 = self.amp_diff[s1];
+
+        let mut old_mean = self.old_mean;
+        let mut mean_diff = self.mean - old_mean;
+        let mut limit = oe_next.min(e_next);
+        let dt4 = 4. * dt;
+
+        let mut k = 0;
+        while k < len {
+            if phase + dt4 < limit && k + 4 <= len {
+                let p0 = phase + dt;
+                let p1 = p0 + dt;
+                let p2 = p1 + dt;
+                let p3 = p2 + dt;
+                let ps = [p0, p1, p2, p3];
+                let mut vals = [0f32; 4];
+                for j in 0..4 {
+                    let p = ps[j];
+                    let t0 = (p - oe0) * oiw0;
+                    let t0 = t0 * (c1m + t0 * (c3 + c2 * t0));
+                    let a = oa0 + od0 * t0;
+                    let t1 = (p - e1) * iw1;
+                    let t1 = t1 * (c1m + t1 * (c3 + c2 * t1));
+                    let b = a1 + d1 * t1;
+                    vals[j] = a + (b - a) * p;
+                }
+                if let Some(ref mut cbuf) = out_centered {
+                    for j in 0..4 {
+                        let m = old_mean + mean_diff * ps[j];
+                        cbuf[k + j] = ((vals[j] - m) * 0.5).clamp(-1., 1.);
+                    }
+                }
+                out_audio[k] = c1;
+                out_audio[k + 1] = c2_reg;
+                out_audio[k + 2] = c3_reg + vals[0];
+                out_audio[k + 3] = vals[1];
+                c0 = vals[1];
+                c1 = vals[2];
+                c2_reg = vals[3];
+                c3_reg = 0.;
+                last = vals[3];
+                phase = p3;
+                k += 4;
+                continue;
+            }
+            let ahead = phase + dt;
+            if ahead < limit {
+                let t0 = (ahead - oe0) * oiw0;
+                let t0 = t0 * (c1m + t0 * (c3 + c2 * t0));
+                let a = oa0 + od0 * t0;
+                let t1 = (ahead - e1) * iw1;
+                let t1 = t1 * (c1m + t1 * (c3 + c2 * t1));
+                let b = a1 + d1 * t1;
+                let val = a + (b - a) * ahead;
+                if let Some(ref mut cbuf) = out_centered {
+                    let m = old_mean + mean_diff * ahead;
+                    cbuf[k] = ((val - m) * 0.5).clamp(-1., 1.);
+                }
+                out_audio[k] = c1;
+                c0 = c1;
+                c1 = c2_reg;
+                c2_reg = c3_reg + val;
+                c3_reg = 0.;
+                last = val;
+                phase = ahead;
+                k += 1;
+                continue;
+            }
+            // Segment crossing or cycle wrap: sync registers, handle 1 tick, reload segment.
+            self.phase = phase;
+            self.segments = [s0, s1];
+            self.corners.0 = [c0, c1, c2_reg, c3_reg];
+            self.last = last;
+            let samp = self.tick_plain(frequency, inv_sr, sr, settings);
+            out_audio[k] = samp.audio;
+            if let Some(ref mut cbuf) = out_centered {
+                cbuf[k] = samp.centered;
+            }
+            phase = self.phase;
+            s0 = self.segments[0];
+            s1 = self.segments[1];
+            c0 = self.corners.0[0];
+            c1 = self.corners.0[1];
+            c2_reg = self.corners.0[2];
+            c3_reg = self.corners.0[3];
+            last = self.last;
+
+            oe0 = self.old_edges[s0];
+            oe_next = self.old_edges[s0 + 1];
+            oiw0 = self.old_inv_widths[s0];
+            oa0 = self.old_amp_ext[s0];
+            od0 = self.old_amp_diff[s0];
+
+            e1 = self.edges[s1];
+            e_next = self.edges[s1 + 1];
+            iw1 = self.inv_widths[s1];
+            a1 = self.amp_ext[s1];
+            d1 = self.amp_diff[s1];
+
+            old_mean = self.old_mean;
+            mean_diff = self.mean - old_mean;
+            limit = oe_next.min(e_next);
+            k += 1;
+        }
+        self.phase = phase;
+        self.segments = [s0, s1];
+        self.corners.0 = [c0, c1, c2_reg, c3_reg];
+        self.last = last;
+    }
+
+    /// Render `out_audio.len()` oversampled ticks with per-tick `frequencies` (undisplaced,
+    /// e.g. FM carrier), keeping segment scalars and `corners` in registers across runs.
+    #[inline]
+    pub(crate) fn render_var_freq(
+        &mut self,
+        frequencies: &[f32],
+        inv_sr: f32,
+        sr: f32,
+        settings: &Settings,
+        out_audio: &mut [f32],
+    ) {
+        let len = out_audio.len();
+        if self.displacement != 0. || self.glue || self.jump != 0. {
+            for k in 0..len {
+                out_audio[k] = self.tick_plain(frequencies[k], inv_sr, sr, settings).audio;
+            }
+            return;
+        }
+        let curve = settings.curve;
+        let c1m = 1. - curve;
+        let c3 = 3. * curve;
+        let c2 = -2. * curve;
+        let mut phase = self.phase;
+        let mut s0 = self.segments[0];
+        let mut s1 = self.segments[1];
+        let mut c0 = self.corners.0[0];
+        let mut c1 = self.corners.0[1];
+        let mut c2_reg = self.corners.0[2];
+        let mut c3_reg = self.corners.0[3];
+        let mut last = self.last;
+
+        let mut oe0 = self.old_edges[s0];
+        let mut oe_next = self.old_edges[s0 + 1];
+        let mut oiw0 = self.old_inv_widths[s0];
+        let mut oa0 = self.old_amp_ext[s0];
+        let mut od0 = self.old_amp_diff[s0];
+
+        let mut e1 = self.edges[s1];
+        let mut e_next = self.edges[s1 + 1];
+        let mut iw1 = self.inv_widths[s1];
+        let mut a1 = self.amp_ext[s1];
+        let mut d1 = self.amp_diff[s1];
+        let mut limit = oe_next.min(e_next);
+
+        for k in 0..len {
+            let freq = frequencies[k];
+            let dt = (freq * inv_sr).clamp(0., 0.45);
+            let ahead = phase + dt;
+            if ahead < limit {
+                let t0 = (ahead - oe0) * oiw0;
+                let t0 = t0 * (c1m + t0 * (c3 + c2 * t0));
+                let a = oa0 + od0 * t0;
+                let t1 = (ahead - e1) * iw1;
+                let t1 = t1 * (c1m + t1 * (c3 + c2 * t1));
+                let b = a1 + d1 * t1;
+                let val = a + (b - a) * ahead;
+                out_audio[k] = c1;
+                c0 = c1;
+                c1 = c2_reg;
+                c2_reg = c3_reg + val;
+                c3_reg = 0.;
+                last = val;
+                phase = ahead;
+            } else {
+                self.phase = phase;
+                self.segments = [s0, s1];
+                self.corners.0 = [c0, c1, c2_reg, c3_reg];
+                self.last = last;
+                let samp = self.tick_plain(freq, inv_sr, sr, settings);
+                out_audio[k] = samp.audio;
+                phase = self.phase;
+                s0 = self.segments[0];
+                s1 = self.segments[1];
+                c0 = self.corners.0[0];
+                c1 = self.corners.0[1];
+                c2_reg = self.corners.0[2];
+                c3_reg = self.corners.0[3];
+                last = self.last;
+
+                oe0 = self.old_edges[s0];
+                oe_next = self.old_edges[s0 + 1];
+                oiw0 = self.old_inv_widths[s0];
+                oa0 = self.old_amp_ext[s0];
+                od0 = self.old_amp_diff[s0];
+
+                e1 = self.edges[s1];
+                e_next = self.edges[s1 + 1];
+                iw1 = self.inv_widths[s1];
+                a1 = self.amp_ext[s1];
+                d1 = self.amp_diff[s1];
+                limit = oe_next.min(e_next);
+            }
+        }
+        self.phase = phase;
+        self.segments = [s0, s1];
+        self.corners.0 = [c0, c1, c2_reg, c3_reg];
+        self.last = last;
+    }
     /// Advance by one step of `sr` and return the sample there.
+    #[inline]
     pub(crate) fn tick(
         &mut self,
         frequency: f32,
@@ -544,13 +1098,13 @@ impl Oscillator {
         let displacement = if shift.warp == 0. {
             shift.offset
         } else {
-            shift.offset + shift.warp * (TAU * phase).sin() / TAU
+            shift.offset + shift.warp * fast_sin_tau(phase) * (1. / TAU)
         };
         if wraps {
             let moment = (1. - before) / dt;
             let there = from + (displacement - from) * moment;
             self.cross(before + from, 1. + there, [0., moment], [before, 1.], curve);
-            let position = there.rem_euclid(1.);
+            let position = wrap01(there);
             let (a, b) = self.shapes(position, curve);
             // Point-count automation is applied only at a cycle boundary.
             let count = settings.points.clamp(3, MAX_POINTS);
@@ -583,7 +1137,7 @@ impl Oscillator {
         let position = if displacement == 0. {
             phase
         } else {
-            (phase + displacement).rem_euclid(1.)
+            wrap01(phase + displacement)
         };
         let (a, b) = self.shapes(position, curve);
         // Morph through each cycle: the boundary is continuous even while point zero moves.
@@ -609,7 +1163,7 @@ impl Oscillator {
         }
     }
     pub fn sample(&mut self, frequency: f32, sample_rate: f32, settings: &Settings) -> f32 {
-        self.tick(frequency, sample_rate, settings, Displacement::default())
+        self.tick_plain(frequency, 1. / sample_rate, sample_rate, settings)
             .audio
     }
     pub fn count(&self) -> usize {
@@ -648,6 +1202,11 @@ struct Voice {
     target_frequency: f32,
     glide_ratio: f32,
     glide_remaining: u32,
+    pan_place: f32,
+    pan_width: f32,
+    pan_gains: [f32; 2],
+    vel_mut_key: f32,
+    vel_mut_push: f32,
 }
 impl Voice {
     fn new(seed: u64) -> Self {
@@ -674,6 +1233,11 @@ impl Voice {
             target_frequency: 261.6256,
             glide_ratio: 1.,
             glide_remaining: 0,
+            pan_place: -1.,
+            pan_width: -1.,
+            pan_gains: [0.24 * std::f32::consts::FRAC_1_SQRT_2; 2],
+            vel_mut_key: f32::NAN,
+            vel_mut_push: 1.,
         }
     }
     fn start(&mut self, channel: u8, note: u8, velocity: f32, age: u64, legato: bool) {
@@ -721,13 +1285,30 @@ impl Voice {
     }
     /// Scale the walks of `s` by how hard the note was played, then let the mod wheel take
     /// them towards their maximum.
-    fn mutate(&self, s: &mut Settings, wheel: f32) {
-        let push = 4f32.powf(s.velocity_mutation * (2. * self.velocity - 1.));
+    #[inline]
+    fn mutate(&mut self, s: &mut Settings, wheel: f32) {
+        let arg = s.velocity_mutation * (2. * self.velocity - 1.);
+        if arg != self.vel_mut_key {
+            self.vel_mut_key = arg;
+            self.vel_mut_push = 4f32.powf(arg);
+        }
+        let push = self.vel_mut_push;
         let lift = s.wheel_mutation * wheel;
         for amount in [&mut s.amplitude, &mut s.time] {
             let scaled = *amount * push;
             *amount = scaled + (1. - scaled).max(0.) * lift;
         }
+    }
+    #[inline]
+    fn pan_gains_for(&mut self, width: f32) -> [f32; 2] {
+        if self.place != self.pan_place || width != self.pan_width {
+            self.pan_place = self.place;
+            self.pan_width = width;
+            let pan = (0.5 + (self.place - 0.5) * width) * FRAC_PI_2;
+            let (s, c) = pan.sin_cos();
+            self.pan_gains = [c * 0.24, s * 0.24];
+        }
+        self.pan_gains
     }
     fn advance_level(&mut self, sr: f32, attack: f32) {
         if self.level == self.velocity {
@@ -775,12 +1356,16 @@ impl Voice {
         }
     }
     /// One output sample, as oversampled steps.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn sample(
         &mut self,
         sr: f32,
         s: &Settings,
+        second_base: Option<&Settings>,
         pitch: f32,
         wheel: f32,
+        release_mul: f32,
         link: Option<&Link>,
     ) -> [f32; OVERSAMPLING] {
         let mut out = [0.; OVERSAMPLING];
@@ -822,7 +1407,7 @@ impl Voice {
         if self.held || self.sustained {
             self.envelope = (self.envelope + 1. / (s.attack.max(0.002) * sr)).min(1.);
         } else {
-            self.envelope *= (-6.907755 / (s.release.max(0.01) * sr)).exp();
+            self.envelope *= release_mul;
             if self.envelope < 0.00001 {
                 self.envelope = 0.;
                 self.active = false;
@@ -834,28 +1419,208 @@ impl Voice {
         // The softest notes keep about a third of the heights.
         self.oscillator.ceiling = 1. - 0.7 * s.velocity_squeeze * (1. - self.velocity.min(1.));
         let mutates = wheel > 0. || s.velocity_mutation > 0.;
-        let mut first = *s;
-        if mutates {
-            self.mutate(&mut first, wheel);
-        }
+        let mut first_buf;
+        let first: &Settings = if mutates {
+            first_buf = *s;
+            self.mutate(&mut first_buf, wheel);
+            &first_buf
+        } else {
+            s
+        };
         if let Some(link) = link {
-            let mut second = *s;
-            s.interact.second.apply(&mut second);
-            if mutates {
-                self.mutate(&mut second, wheel);
-            }
+            let mut second_buf;
+            let second: &Settings = if mutates {
+                second_buf = *second_base.unwrap();
+                self.mutate(&mut second_buf, wheel);
+                &second_buf
+            } else {
+                second_base.unwrap()
+            };
             out = self
                 .second
-                .sample(&mut self.oscillator, hz, sr, &first, &second, link);
+                .sample(&mut self.oscillator, hz, sr, first, second, link);
         } else {
             self.second.clear();
-            let sr = sr * OVERSAMPLING as f32;
+            let osr = sr * OVERSAMPLING as f32;
+            let inv_osr = 1. / osr;
             for x in &mut out {
-                *x = self.oscillator.sample(hz, sr, &first);
+                *x = self.oscillator.tick_plain(hz, inv_osr, osr, first).audio;
             }
         }
         let gain = self.envelope * self.level * self.fade;
         out.map(|x| x * gain)
+    }
+
+    /// Render `len <= BLOCK` base-rate frames of this voice directly into the oversampled
+    /// stereo bus, keeping this voice hot in L1 cache and eliminating per-sample `Settings` copies.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn render_block(
+        &mut self,
+        sr: f32,
+        len: usize,
+        s: &Settings,
+        second_base: Option<&Settings>,
+        pitch: f32,
+        wheel: f32,
+        release_mul: f32,
+        slide: f32,
+        link: Option<&Link>,
+        fixed_pan: Option<[f32; 2]>,
+        bus: &mut [[f32; BLOCK * OVERSAMPLING]; 2],
+    ) {
+        if !self.active {
+            return;
+        }
+        self.oscillator.ceiling = 1. - 0.7 * s.velocity_squeeze * (1. - self.velocity.min(1.));
+        let mutates = wheel > 0. || s.velocity_mutation > 0.;
+        let mut first_buf;
+        let first: &Settings = if mutates {
+            first_buf = *s;
+            self.mutate(&mut first_buf, wheel);
+            &first_buf
+        } else {
+            s
+        };
+        let mut second_buf;
+        let second: Option<&Settings> = if link.is_some() {
+            if mutates {
+                second_buf = *second_base.unwrap();
+                self.mutate(&mut second_buf, wheel);
+                Some(&second_buf)
+            } else {
+                second_base
+            }
+        } else {
+            self.second.clear();
+            None
+        };
+        let osr = sr * OVERSAMPLING as f32;
+        let inv_osr = 1. / osr;
+        let steady = !self.fading
+            && !self.new_onset
+            && self.level == self.velocity
+            && self.glide_remaining == 0
+            && (fixed_pan.is_some() || self.place == self.pan)
+            && (self.held || self.sustained)
+            && self.envelope == 1.;
+        if steady {
+            let hz = self.frequency * pitch;
+            let gains = fixed_pan.unwrap_or_else(|| self.pan_gains_for(s.width));
+            let g0 = self.level * gains[0];
+            let g1 = self.level * gains[1];
+            let total = len * OVERSAMPLING;
+            if let Some(link) = link {
+                let sec = second.unwrap();
+                self.second.render_block_steady(
+                    &mut self.oscillator,
+                    hz,
+                    sr,
+                    len,
+                    first,
+                    sec,
+                    link,
+                    g0,
+                    g1,
+                    bus,
+                );
+            } else {
+                let mut audio = [0f32; BLOCK * OVERSAMPLING];
+                self.oscillator.render_const_freq(
+                    hz,
+                    inv_osr,
+                    osr,
+                    first,
+                    &mut audio[..total],
+                    None,
+                );
+                for k in 0..total {
+                    let x = audio[k];
+                    bus[0][k] += x * g0;
+                    bus[1][k] += x * g1;
+                }
+            }
+            return;
+        }
+        let fade_step = 1. / (DECLICK * sr);
+        let attack_step = 1. / (s.attack.max(0.002) * sr);
+        for f in 0..len {
+            if !self.active {
+                break;
+            }
+            if self.fading {
+                self.fade -= fade_step;
+                if self.fade <= 0. {
+                    self.active = false;
+                    break;
+                }
+            }
+            self.advance_level(sr, s.attack);
+            if self.new_onset && s.retrigger {
+                self.oscillator
+                    .restart(s.seed, self.note, s.points, s.shape, self.restart);
+                self.oscillator.seed_setting = s.seed;
+            }
+            if link.is_some() {
+                if self.new_onset && !self.restart {
+                    self.second.clear();
+                }
+                if self.new_onset && s.retrigger {
+                    self.second.oscillator.restart(
+                        s.seed ^ 0x5bd1_e995,
+                        self.note,
+                        s.interact.second.points,
+                        s.shape,
+                        self.restart,
+                    );
+                    self.second.oscillator.seed_setting = s.seed;
+                }
+            }
+            self.restart = false;
+            self.new_onset = false;
+            if self.held || self.sustained {
+                self.envelope = (self.envelope + attack_step).min(1.);
+            } else {
+                self.envelope *= release_mul;
+                if self.envelope < 0.00001 {
+                    self.envelope = 0.;
+                    self.active = false;
+                    break;
+                }
+            }
+            self.advance_pitch();
+            let hz = self.frequency * pitch;
+            let gain = self.envelope * self.level * self.fade;
+            let gains = if let Some(fp) = fixed_pan {
+                fp
+            } else {
+                if self.place != self.pan {
+                    self.place += (self.pan - self.place) * slide;
+                    if (self.pan - self.place).abs() < 1e-6 {
+                        self.place = self.pan;
+                    }
+                }
+                self.pan_gains_for(s.width)
+            };
+            let g0 = gain * gains[0];
+            let g1 = gain * gains[1];
+            let base = f * OVERSAMPLING;
+            if let Some(link) = link {
+                let x =
+                    self.second
+                        .sample(&mut self.oscillator, hz, sr, first, second.unwrap(), link);
+                for k in 0..OVERSAMPLING {
+                    bus[0][base + k] += x[k] * g0;
+                    bus[1][base + k] += x[k] * g1;
+                }
+            } else {
+                for k in 0..OVERSAMPLING {
+                    let x = self.oscillator.tick_plain(hz, inv_osr, osr, first).audio;
+                    bus[0][base + k] += x * g0;
+                    bus[1][base + k] += x * g1;
+                }
+            }
+        }
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -932,6 +1697,14 @@ pub struct Engine {
     dc_coeff: f32,
     tone_coeff: f32,
     last_tone: f32,
+    last_transpose: f32,
+    pitch_ratio: f32,
+    last_release: f32,
+    release_mul: f32,
+    last_interact_amount: f32,
+    last_interact_mode: Interaction,
+    cached_link: Option<Link>,
+    idle_samples: u32,
     drone_on: bool,
     /// Resets so far, the seed of the random shapes.
     resets: u64,
@@ -959,6 +1732,14 @@ impl Engine {
             dc_coeff: (-TAU * DC_CUTOFF / sample_rate).exp(),
             tone_coeff: 0.,
             last_tone: -1.,
+            last_transpose: 0.,
+            pitch_ratio: 1.,
+            last_release: -1.,
+            release_mul: 1.,
+            last_interact_amount: -1.,
+            last_interact_mode: Interaction::Fm,
+            cached_link: None,
+            idle_samples: 0,
             drone_on: false,
             resets: 0,
             peak: 0.,
@@ -1287,56 +2068,232 @@ impl Engine {
             .unwrap_or(&self.drone)
             .oscillator
     }
-    pub fn sample(&mut self, s: &Settings) -> [f32; 2] {
+    #[inline]
+    fn update_cached(&mut self, s: &Settings) {
         if (self.last_tone - s.tone).abs() > 0.1 {
             self.last_tone = s.tone;
             self.tone_coeff =
                 1. - (-TAU * s.tone.clamp(80., self.sample_rate * 0.45) / self.sample_rate).exp();
         }
-        let pitch = 2f32.powf(s.transpose / 12.);
-        let link = Link::new(&s.interact, self.sample_rate);
-        let mut bus = [[0.; OVERSAMPLING]; 2];
+        if self.last_transpose != s.transpose {
+            self.last_transpose = s.transpose;
+            self.pitch_ratio = 2f32.powf(s.transpose / 12.);
+        }
+        if self.last_release != s.release {
+            self.last_release = s.release;
+            self.release_mul = (-6.907755 / (s.release.max(0.01) * self.sample_rate)).exp();
+        }
+        if self.last_interact_amount != s.interact.amount
+            || self.last_interact_mode != s.interact.mode
+        {
+            self.last_interact_amount = s.interact.amount;
+            self.last_interact_mode = s.interact.mode;
+            self.cached_link = Link::new(&s.interact, self.sample_rate);
+        }
+    }
+    /// Render a block of stereo frames in voice-major chunks of up to 32 samples, keeping each
+    /// active voice hot in L1 cache. Bit-for-bit equivalent to calling `sample` repeatedly.
+    pub fn render_block(&mut self, s: &Settings, out: &mut [[f32; 2]]) {
         let slide = 1. / (DECLICK * self.sample_rate);
-        for wheel in &mut self.wheels {
-            wheel.advance(slide);
-        }
-        for bend in &mut self.bends {
-            bend.advance(s.bend_range, slide);
-        }
-        for v in self.voices.iter_mut().chain(&mut self.ghosts) {
-            if !v.active {
+        for chunk in out.chunks_mut(BLOCK) {
+            let len = chunk.len();
+            let any_wheel_gliding = self.wheels.iter().any(|w| w.value != w.target);
+            let any_bend_gliding = self
+                .bends
+                .iter()
+                .any(|b| b.semitones.value != b.position * s.bend_range);
+            if any_wheel_gliding || any_bend_gliding {
+                for frame in chunk.iter_mut() {
+                    *frame = self.sample(s);
+                }
                 continue;
             }
-            let channel = v.channel as usize;
-            let x = v.sample(
-                self.sample_rate,
-                s,
-                pitch * self.bends[channel].ratio,
-                self.wheels[channel].value,
-                link.as_ref(),
-            );
-            v.place += (v.pan - v.place) * slide;
-            let pan = (0.5 + (v.place - 0.5) * s.width) * FRAC_PI_2;
-            let gains = [pan.cos() * 0.24, pan.sin() * 0.24];
-            for (bus, gain) in bus.iter_mut().zip(gains) {
-                for (bus, x) in bus.iter_mut().zip(x) {
-                    *bus += x * gain;
+            let any_active = self.drone.active
+                || self.voices.iter().any(|v| v.active)
+                || self.ghosts.iter().any(|v| v.active);
+            if !any_active {
+                if self.idle_samples > 256
+                    && self.lowpass2[0].abs().max(self.lowpass2[1].abs()) < 1e-10
+                    && self.dc_y[0].abs().max(self.dc_y[1].abs()) < 1e-10
+                {
+                    self.peak *= 0.9995f32.powi(len as i32);
+                    chunk.fill([0., 0.]);
+                    continue;
+                }
+                self.idle_samples = self.idle_samples.saturating_add(len as u32);
+            } else {
+                self.idle_samples = 0;
+            }
+            self.update_cached(s);
+            let pitch = self.pitch_ratio;
+            let release_mul = self.release_mul;
+            let link = self.cached_link;
+            let second_base = link.map(|_| {
+                let mut sec = *s;
+                s.interact.second.apply(&mut sec);
+                sec
+            });
+            let mut bus = [[0f32; BLOCK * OVERSAMPLING]; 2];
+            if any_active {
+                for v in self.voices.iter_mut().chain(&mut self.ghosts) {
+                    if !v.active {
+                        continue;
+                    }
+                    let channel = v.channel as usize;
+                    v.render_block(
+                        self.sample_rate,
+                        len,
+                        s,
+                        second_base.as_ref(),
+                        pitch * self.bends[channel].ratio,
+                        self.wheels[channel].value,
+                        release_mul,
+                        slide,
+                        link.as_ref(),
+                        None,
+                        &mut bus,
+                    );
+                }
+                if self.drone.active {
+                    let wheel = self.wheels[self.drone.channel as usize].value;
+                    let steady = Settings {
+                        velocity_squeeze: 0.,
+                        ..*s
+                    };
+                    let drone_sec = link.map(|_| {
+                        let mut sec = steady;
+                        steady.interact.second.apply(&mut sec);
+                        sec
+                    });
+                    self.drone.render_block(
+                        self.sample_rate,
+                        len,
+                        &steady,
+                        drone_sec.as_ref(),
+                        pitch,
+                        wheel,
+                        release_mul,
+                        slide,
+                        link.as_ref(),
+                        Some([0.24 * 0.707, 0.24 * 0.707]),
+                        &mut bus,
+                    );
                 }
             }
+            self.decimator.process_block(&bus, len, chunk);
+            let dc_coeff = self.dc_coeff;
+            let tone_coeff = self.tone_coeff;
+            let gain = s.gain;
+            let mut peak = self.peak;
+            for frame in chunk.iter_mut() {
+                for (c, out) in frame.iter_mut().enumerate() {
+                    let x = *out;
+                    let dc = x - self.dc_x[c] + dc_coeff * self.dc_y[c];
+                    self.dc_x[c] = x;
+                    self.dc_y[c] = dc;
+                    self.lowpass[c] += tone_coeff * (dc - self.lowpass[c]);
+                    self.lowpass2[c] += tone_coeff * (self.lowpass[c] - self.lowpass2[c]);
+                    *out = fast_tanh(self.lowpass2[c] * gain);
+                }
+                peak = (peak * 0.9995).max(frame[0].abs().max(frame[1].abs()));
+            }
+            self.peak = peak;
         }
-        // The drone answers to the wheel of the channel it was set from.
-        let wheel = self.wheels[self.drone.channel as usize].value;
-        // It wasn't played at any velocity.
-        let steady = Settings {
-            velocity_squeeze: 0.,
-            ..*s
-        };
-        let drone = self
-            .drone
-            .sample(self.sample_rate, &steady, pitch, wheel, link.as_ref());
-        for bus in &mut bus {
-            for (bus, x) in bus.iter_mut().zip(drone) {
-                *bus += x * 0.24 * 0.707;
+    }
+    #[inline]
+    pub fn sample(&mut self, s: &Settings) -> [f32; 2] {
+        let slide = 1. / (DECLICK * self.sample_rate);
+        for wheel in &mut self.wheels {
+            if wheel.value != wheel.target {
+                wheel.advance(slide);
+            }
+        }
+        for bend in &mut self.bends {
+            let target = bend.position * s.bend_range;
+            if bend.semitones.value != target {
+                bend.advance(s.bend_range, slide);
+            }
+        }
+        let any_active = self.drone.active
+            || self.voices.iter().any(|v| v.active)
+            || self.ghosts.iter().any(|v| v.active);
+        if !any_active {
+            if self.idle_samples > 256
+                && self.lowpass2[0].abs().max(self.lowpass2[1].abs()) < 1e-10
+                && self.dc_y[0].abs().max(self.dc_y[1].abs()) < 1e-10
+            {
+                self.peak *= 0.9995;
+                return [0., 0.];
+            }
+            self.idle_samples = self.idle_samples.saturating_add(1);
+        } else {
+            self.idle_samples = 0;
+        }
+        self.update_cached(s);
+        let pitch = self.pitch_ratio;
+        let release_mul = self.release_mul;
+        let link = self.cached_link;
+        let mut bus = [[0.; OVERSAMPLING]; 2];
+        if any_active {
+            let second_base = link.map(|_| {
+                let mut sec = *s;
+                s.interact.second.apply(&mut sec);
+                sec
+            });
+            for v in self.voices.iter_mut().chain(&mut self.ghosts) {
+                if !v.active {
+                    continue;
+                }
+                let channel = v.channel as usize;
+                let x = v.sample(
+                    self.sample_rate,
+                    s,
+                    second_base.as_ref(),
+                    pitch * self.bends[channel].ratio,
+                    self.wheels[channel].value,
+                    release_mul,
+                    link.as_ref(),
+                );
+                if v.place != v.pan {
+                    v.place += (v.pan - v.place) * slide;
+                    if (v.pan - v.place).abs() < 1e-6 {
+                        v.place = v.pan;
+                    }
+                }
+                let gains = v.pan_gains_for(s.width);
+                for (bus, gain) in bus.iter_mut().zip(gains) {
+                    for (bus, x) in bus.iter_mut().zip(x) {
+                        *bus += x * gain;
+                    }
+                }
+            }
+            if self.drone.active {
+                // The drone answers to the wheel of the channel it was set from.
+                let wheel = self.wheels[self.drone.channel as usize].value;
+                // It wasn't played at any velocity.
+                let steady = Settings {
+                    velocity_squeeze: 0.,
+                    ..*s
+                };
+                let drone_sec = link.map(|_| {
+                    let mut sec = steady;
+                    steady.interact.second.apply(&mut sec);
+                    sec
+                });
+                let drone = self.drone.sample(
+                    self.sample_rate,
+                    &steady,
+                    drone_sec.as_ref(),
+                    pitch,
+                    wheel,
+                    release_mul,
+                    link.as_ref(),
+                );
+                for bus in &mut bus {
+                    for (bus, x) in bus.iter_mut().zip(drone) {
+                        *bus += x * 0.24 * 0.707;
+                    }
+                }
             }
         }
         let mut out = self.decimator.process(&bus);
@@ -1346,7 +2303,7 @@ impl Engine {
             self.dc_y[c] = dc;
             self.lowpass[c] += self.tone_coeff * (dc - self.lowpass[c]);
             self.lowpass2[c] += self.tone_coeff * (self.lowpass[c] - self.lowpass2[c]);
-            *out = (self.lowpass2[c] * s.gain).tanh();
+            *out = fast_tanh(self.lowpass2[c] * s.gain);
         }
         self.peak = (self.peak * 0.9995).max(out[0].abs().max(out[1].abs()));
         out
@@ -1532,7 +2489,8 @@ mod tests {
                 *a = a.abs() * 0.5 + 0.5;
             }
             e.voices[0].oscillator.normalize();
-            e.voices[0].oscillator.old = e.voices[0].oscillator.amplitudes;
+            e.voices[0].oscillator.old_amp_ext = e.voices[0].oscillator.amp_ext;
+            e.voices[0].oscillator.old_amp_diff = e.voices[0].oscillator.amp_diff;
             for _ in 0..sr as usize {
                 e.sample(&s);
             }

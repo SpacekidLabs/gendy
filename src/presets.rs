@@ -300,7 +300,9 @@ mod tests {
         let mut values = p.sound(&factory_preset(7));
         for (i, v) in values.iter_mut().enumerate() {
             if matches!(v.param, ParamPtr::FloatParam(_)) {
-                v.normalized = (i as f32 * 0.618034).fract();
+                let n = (i as f32 * 0.618034).fract();
+                // Snap to what the parameter holds (stepped FX knobs round to their step).
+                v.normalized = unsafe { v.param.preview_normalized(v.param.preview_plain(n)) };
             } else if matches!(v.param, ParamPtr::BoolParam(_)) {
                 v.normalized = (i % 2) as f32;
             }

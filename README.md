@@ -11,7 +11,7 @@ Watch and listen: [GENDY playing a Liszt étude through eight factory sounds](ht
 You need a Mac with macOS 11 or later (Apple Silicon or Intel) and a DAW that hosts VST3, CLAP or AU instruments (AU is for Logic Pro and GarageBand).
 
 1. Download `GENDY-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/gendy/releases).
-2. Open it. The installer isn't signed with an Apple developer certificate, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 or earlier you can instead right-click the file and choose **Open**.
+2. Open it and follow the installer. It is signed with SpaceKidLabs' Apple Developer ID and notarized by Apple.
 3. Restart your DAW or rescan its plugins. GENDY shows up as an instrument, by *SpaceKidLabs*.
 
 It installs these three plugins and nothing else:
@@ -70,6 +70,10 @@ Eight MIDI voices plus the independent drone. GENDY responds to the mod wheel (C
 - **Playing** chooses how far the mod wheel moves the mutation, how much further hard notes walk than soft ones, how much soft notes are squeezed (another tone at about the same level: waves with few turns get squarer and rougher, jagged ones smoother; frozen waves and the drone are left alone), and the bend range (0 to 24 semitones).
 - **Repeatability**, for both oscillators: the **Seed** of the walks, a switch that starts every note over from the shape with the same walk, and one that makes low notes change as fast as high ones.
 
+### FX
+
+Five built-in SpaceKidLabs signature effects in series — **DIODE** (asymmetric diode clipper & odd harmonics), **PHASER** (multi-stage phaser with Free, Sync and Hits modes), **CHORUS** (bucket-brigade chorus with golden-ratio motion), **DELAY** (Tape, BBD, Dub, Reverse and Bounce) and **REVERB** (Room, Hall, Room Hall, Spring A/B, Bloom and Moving). All five start bypassed so existing presets stay dry; click **OFF / ON** at the bottom of a strip to switch an effect in, and drag a strip by its header to reorder the chain. Every FX control is automatable and saved with sessions and presets; **PANIC** clears active tails.
+
 ### Presets
 
 The menu at the top lists the factory sounds, then your own. It shows the preset you chose, and whether you changed it since; choosing it again brings it back. **Save as…**, **Rename…** and **Delete…** are in the menu. Your presets are small files in `~/Library/Application Support/GENDY/Presets` (on Windows `%APPDATA%\SpaceKidLabs\GENDY\Presets`), one per sound, which updates don't touch. Share them as files: **Open folder** shows them, and a file put there appears in the menu under its file name. A preset holds the settings, not the evolved wave.
@@ -125,7 +129,8 @@ To build the universal installer: `rustup target add aarch64-apple-darwin x86_64
 The **standalone app** isn't in the release. `cargo run --release --bin gendy1 -- --help` lists its audio-device and MIDI-port options; it uses CoreAudio on macOS. It doesn't play notes from keyboard letters. In a DAW, the editor passes those keys on to the host's computer MIDI keyboard.
 
 - `src/lib.rs`: plugin exports, host parameters, MIDI and automation
-- `src/editor.rs`, `src/panels.rs`: the egui interface and factory presets
+- `src/editor.rs`, `src/panels.rs`, `src/fx_page.rs`: the egui interface (Play, Detail and FX pages) and factory presets
+- `src/fx.rs`, `engines/`: the five free SpaceKidLabs signature effects
 - `src/advanced.rs`, `src/interact.rs`: the optional parameters
 - `src/sound.rs`: which parameters make up a sound
 - `src/presets.rs`, `src/browser.rs`: user presets and the preset menu

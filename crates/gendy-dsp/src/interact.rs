@@ -1,6 +1,8 @@
 //! A second, independently evolving oscillator that modulates the first one.
 //! One amount sets everything; all of it starts at nothing, so 0 is the single oscillator.
-use super::{Displacement, Distribution, Oscillator, Settings, Walk, OVERSAMPLING};
+use super::{
+    fast_tanh, Displacement, Distribution, Oscillator, Settings, Walk, BLOCK, OVERSAMPLING,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Interaction {
@@ -118,6 +120,7 @@ impl SecondVoice {
     pub fn clear(&mut self) {
         self.running = false;
     }
+    #[inline]
     pub fn sample(
         &mut self,
         first: &mut Oscillator,
@@ -133,28 +136,122 @@ impl SecondVoice {
             self.mode = link.mode;
         }
         // Modes cross over in 10 ms.
-        let slide = 1. / (0.01 * sr);
-        for (weight, target) in self.mode.iter_mut().zip(link.mode) {
-            *weight += (target - *weight).clamp(-slide, slide);
+        if self.mode != link.mode {
+            let slide = 1. / (0.01 * sr);
+            for (weight, target) in self.mode.iter_mut().zip(link.mode) {
+                *weight += (target - *weight).clamp(-slide, slide);
+            }
         }
         let osr = sr * OVERSAMPLING as f32;
+        let inv_osr = 1. / osr;
         let hz2 = (hz * link.ratio).clamp(0.001, osr * 0.45);
         let [fm, pm, pd] = self.mode;
+        let has_pd = pd != 0.;
+        let has_pm = pm != 0.;
         let mut out = [0.; OVERSAMPLING];
-        for out in &mut out {
-            let b = self.oscillator.tick(hz2, osr, s2, Displacement::default());
-            self.low[0] += link.coefficient * (b.centered as f64 - self.low[0]);
-            self.low[1] += link.coefficient * (self.low[0] - self.low[1]);
-            let m = self.low[1].clamp(-1., 1.) as f32 * link.depth;
-            let frequency = (hz * (1. + 2. * m * fm)).clamp(0.001, osr * 0.45);
-            let shift = Displacement {
-                offset: m * 0.5 * pm,
-                // Below 1, so the phase never runs backwards.
-                warp: 0.98 * (2. * m * pd).tanh(),
-            };
-            let a = first.tick(frequency, osr, s1, shift);
-            *out = a.audio + (b.audio - a.audio) * link.mix;
+        if !has_pm && !has_pd {
+            for out in &mut out {
+                let b = self.oscillator.tick_plain(hz2, inv_osr, osr, s2);
+                self.low[0] += link.coefficient * (b.centered as f64 - self.low[0]);
+                self.low[1] += link.coefficient * (self.low[0] - self.low[1]);
+                let m = self.low[1].clamp(-1., 1.) as f32 * link.depth;
+                let frequency = (hz * (1. + 2. * m * fm)).clamp(0.001, osr * 0.45);
+                let a = first.tick_plain(frequency, inv_osr, osr, s1);
+                *out = a.audio + (b.audio - a.audio) * link.mix;
+            }
+        } else {
+            for out in &mut out {
+                let b = self.oscillator.tick_plain(hz2, inv_osr, osr, s2);
+                self.low[0] += link.coefficient * (b.centered as f64 - self.low[0]);
+                self.low[1] += link.coefficient * (self.low[0] - self.low[1]);
+                let m = self.low[1].clamp(-1., 1.) as f32 * link.depth;
+                let frequency = (hz * (1. + 2. * m * fm)).clamp(0.001, osr * 0.45);
+                let shift = Displacement {
+                    offset: m * 0.5 * pm,
+                    // Below 1, so the phase never runs backwards.
+                    warp: if has_pd {
+                        0.98 * fast_tanh(2. * m * pd)
+                    } else {
+                        0.
+                    },
+                };
+                let a = first.tick(frequency, osr, s1, shift);
+                *out = a.audio + (b.audio - a.audio) * link.mix;
+            }
         }
         out
+    }
+
+    /// Block-render `len <= BLOCK` steady base-rate frames into `bus`, splitting osc2 (constant
+    /// frequency, 4-wide NEON register loop) from osc1 (register-cached variable frequency) in FM
+    /// mode.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_block_steady(
+        &mut self,
+        first: &mut Oscillator,
+        hz: f32,
+        sr: f32,
+        len: usize,
+        s1: &Settings,
+        s2: &Settings,
+        link: &Link,
+        g0: f32,
+        g1: f32,
+        bus: &mut [[f32; BLOCK * OVERSAMPLING]; 2],
+    ) {
+        if !self.running {
+            self.running = true;
+            self.low = [0.; 2];
+            self.mode = link.mode;
+        }
+        let [fm, pm, pd] = self.mode;
+        if self.mode == link.mode && pm == 0. && pd == 0. {
+            let total = len * OVERSAMPLING;
+            let osr = sr * OVERSAMPLING as f32;
+            let inv_osr = 1. / osr;
+            let hz2 = (hz * link.ratio).clamp(0.001, osr * 0.45);
+            let max_hz = osr * 0.45;
+            let mut b_audio = [0f32; BLOCK * OVERSAMPLING];
+            let mut b_centered = [0f32; BLOCK * OVERSAMPLING];
+            self.oscillator.render_const_freq(
+                hz2,
+                inv_osr,
+                osr,
+                s2,
+                &mut b_audio[..total],
+                Some(&mut b_centered[..total]),
+            );
+            let mut freqs = [0f32; BLOCK * OVERSAMPLING];
+            let mut l0 = self.low[0];
+            let mut l1 = self.low[1];
+            let coeff = link.coefficient;
+            let depth = link.depth;
+            let fm2 = 2. * fm;
+            for k in 0..total {
+                l0 += coeff * (b_centered[k] as f64 - l0);
+                l1 += coeff * (l0 - l1);
+                let m = l1.clamp(-1., 1.) as f32 * depth;
+                freqs[k] = (hz * (1. + fm2 * m)).clamp(0.001, max_hz);
+            }
+            self.low = [l0, l1];
+            let mut a_audio = [0f32; BLOCK * OVERSAMPLING];
+            first.render_var_freq(&freqs[..total], inv_osr, osr, s1, &mut a_audio[..total]);
+            let mix = link.mix;
+            for k in 0..total {
+                let y = a_audio[k] + (b_audio[k] - a_audio[k]) * mix;
+                bus[0][k] += y * g0;
+                bus[1][k] += y * g1;
+            }
+            return;
+        }
+        for f in 0..len {
+            let x = self.sample(first, hz, sr, s1, s2, link);
+            let base = f * OVERSAMPLING;
+            for k in 0..OVERSAMPLING {
+                bus[0][base + k] += x[k] * g0;
+                bus[1][base + k] += x[k] * g1;
+            }
+        }
     }
 }

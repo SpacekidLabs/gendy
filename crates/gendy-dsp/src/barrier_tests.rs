@@ -40,7 +40,7 @@ fn each_choice_is_different_with_large_steps() {
             o.evolve(&s, 200.);
             for i in 0..o.count {
                 near += usize::from(o.amplitudes[i].abs() > 0.9);
-                change += (o.amplitudes[i] - o.old[i]).abs();
+                change += (o.amplitudes[i] - o.old_amp_ext[i]).abs();
                 total += 1;
                 assert!((0.25..=2.).contains(&o.durations[i]));
             }

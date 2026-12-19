@@ -1,6 +1,7 @@
 use crate::update_check::{BannerStyle, UpdateCheck};
 use crate::{
-    browser::Browser, detail, play, sound::set as change, GendyParams, Limits, Probability, Shared,
+    browser::Browser, detail, fx_page, play, sound::set as change, GendyParams, Limits,
+    Probability, Shared,
 };
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui::*, EguiState};
@@ -21,7 +22,7 @@ pub(crate) const PINK: Color32 = Color32::from_rgb(247, 176, 216);
 pub(crate) const LILAC: Color32 = Color32::from_rgb(190, 175, 249);
 pub(crate) const YELLOW: Color32 = Color32::from_rgb(255, 231, 128);
 pub(crate) const GRID: Color32 = Color32::from_rgb(227, 225, 208);
-const GREEN: Color32 = Color32::from_rgb(70, 171, 104);
+pub(crate) const GREEN: Color32 = Color32::from_rgb(70, 171, 104);
 
 pub(crate) fn surface(ui: &Ui, rect: Rect, radius: u8, fill: Color32) {
     ui.painter().rect_filled(rect, radius, fill);
@@ -407,11 +408,20 @@ pub(crate) const BARRIERS: [(Limits, &str, &str); 3] = [
         "A walk that steps beyond its limit folds back softly. It clings to the limits: brighter, squarer.",
     ),
 ];
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Play,
+    Detail,
+    Fx,
+}
+
 #[derive(Default)]
 pub struct EditorView {
-    pub detail: bool,
+    pub tab: Tab,
     pub resetting: bool,
     browser: Browser,
+    fx: fx_page::State,
 }
 impl EditorView {
     fn header(&mut self, ui: &mut Ui, page: &Page) {
@@ -472,17 +482,71 @@ impl EditorView {
     }
     fn toolbar(&mut self, ui: &mut Ui, page: &Page) {
         let (g, p, setter) = (page.grid, page.p, page.setter);
-        if button(ui, g.rect(20., 80., 100., 32.), "PLAY", !self.detail).clicked() {
-            self.detail = false;
+        // Joined PLAY | DETAIL | FX segmented tab bar (NAPKIN "GENDY · FX tab" round 1 pick T2).
+        let bar = g.rect(20., 80., 266., 32.);
+        let seg_w = bar.width() / 3.;
+        ui.painter().rect_filled(bar, 9, PANEL);
+        let tabs = [
+            (Tab::Play, "PLAY"),
+            (Tab::Detail, "DETAIL"),
+            (Tab::Fx, "FX"),
+        ];
+        for (i, (tab, label)) in tabs.into_iter().enumerate() {
+            let sr = Rect::from_min_size(
+                pos2(bar.left() + i as f32 * seg_w, bar.top()),
+                vec2(seg_w, bar.height()),
+            );
+            let resp = ui
+                .interact(sr, ui.id().with("tab").with(label), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            let active = self.tab == tab;
+            let cr = CornerRadius {
+                nw: if i == 0 { 9 } else { 0 },
+                sw: if i == 0 { 9 } else { 0 },
+                ne: if i == 2 { 9 } else { 0 },
+                se: if i == 2 { 9 } else { 0 },
+            };
+            if active || resp.is_pointer_button_down_on() {
+                ui.painter().rect_filled(sr, cr, MINT);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(sr, cr, PANEL.gamma_multiply(0.94));
+            }
+            ui.painter().text(
+                sr.center(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(12.),
+                INK,
+            );
+            if resp.clicked() {
+                if self.tab != tab {
+                    self.fx.close();
+                }
+                self.tab = tab;
+            }
         }
-        if button(ui, g.rect(128., 80., 100., 32.), "DETAIL", self.detail).clicked() {
-            self.detail = true;
+        // Subtle inset highlight + crisp dividers + outer ink border.
+        ui.painter().rect_stroke(
+            bar.shrink(2.),
+            7,
+            Stroke::new(1., Color32::from_white_alpha(90)),
+            StrokeKind::Inside,
+        );
+        for i in 1..3 {
+            let x = bar.left() + i as f32 * seg_w;
+            ui.painter().line_segment(
+                [pos2(x, bar.top() + 1.), pos2(x, bar.bottom() - 1.)],
+                Stroke::new(1.5, LINE),
+            );
         }
-        dotted_divider(ui, g.at(245., 0.).x, g.at(0., 80.).y, g.at(0., 112.).y);
-        if button(ui, g.rect(262., 80., 88., 32.), "POLY / 8", !p.mono.value()).clicked() {
+        ui.painter()
+            .rect_stroke(bar, 9, Stroke::new(2., LINE), StrokeKind::Inside);
+
+        dotted_divider(ui, g.at(298., 0.).x, g.at(0., 80.).y, g.at(0., 112.).y);
+        if button(ui, g.rect(312., 80., 84., 32.), "POLY / 8", !p.mono.value()).clicked() {
             change(setter, &p.mono, false);
         }
-        if button(ui, g.rect(358., 80., 88., 32.), "MONO", p.mono.value())
+        if button(ui, g.rect(404., 80., 74., 32.), "MONO", p.mono.value())
             .on_hover_text(
                 "Last-note priority with legato and glide. The drone remains independent.",
             )
@@ -492,7 +556,7 @@ impl EditorView {
         }
         page.switch(
             ui,
-            g.rect(454., 80., 88., 32.),
+            g.rect(486., 80., 84., 32.),
             &p.mts_esp,
             "MTS-ESP",
             PANEL,
@@ -506,10 +570,10 @@ impl EditorView {
             _ => "12-TET",
         };
         ui.painter()
-            .circle_filled(g.at(556., 96.), 4., if connected { MINT } else { PANEL });
+            .circle_filled(g.at(584., 96.), 4., if connected { MINT } else { PANEL });
         ui.painter()
-            .circle_stroke(g.at(556., 96.), 4., Stroke::new(1.2, INK));
-        mono(ui, g.at(566., 90.), status, 10., INK);
+            .circle_stroke(g.at(584., 96.), 4., Stroke::new(1.2, INK));
+        mono(ui, g.at(594., 90.), status, 10., INK);
         let drone = p.drone.value();
         let label = if drone {
             format!("DRONE  {}", note_name(p.drone_pitch.get().1 as i32))
@@ -674,10 +738,10 @@ impl EditorView {
                 );
                 self.header(ui, &page);
                 self.toolbar(ui, &page);
-                if self.detail {
-                    detail::show(ui, &page);
-                } else {
-                    play::show(ui, &page, &mut self.resetting);
+                match self.tab {
+                    Tab::Play => play::show(ui, &page, &mut self.resetting),
+                    Tab::Detail => detail::show(ui, &page),
+                    Tab::Fx => fx_page::show(ui, &page, &mut self.fx),
                 }
                 footer(ui, &page);
             });

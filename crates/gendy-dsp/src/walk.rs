@@ -70,6 +70,7 @@ impl Track {
         self.forget();
     }
     /// Move point `i` by a step of `size`, within its limits.
+    #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     pub fn advance(
         &mut self,
@@ -82,16 +83,24 @@ impl Track {
         barrier: Barrier,
     ) -> f32 {
         let inertia = walk.inertia();
-        let step = step * (1. - inertia) + self.steps[i] * inertia;
-        self.steps[i] = step;
+        let step = if inertia == 0. {
+            step
+        } else {
+            step * (1. - inertia) + self.steps[i] * inertia
+        };
         let home = self.home[i].clamp(full[0], full[1]);
         let [low, high] = walk.limits(home, full);
         // The range may just have become smaller.
         let next = value.clamp(low, high) + step * size;
-        if barrier == Barrier::Reflect && !(low..=high).contains(&next) {
-            // A smooth walk turns around, instead of pushing on against its limit.
-            self.steps[i] = -step;
+        if next >= low && next <= high {
+            self.steps[i] = step;
+            return next;
         }
+        self.steps[i] = if barrier == Barrier::Reflect {
+            -step
+        } else {
+            step
+        };
         barrier.bound(next, low, high)
     }
 }

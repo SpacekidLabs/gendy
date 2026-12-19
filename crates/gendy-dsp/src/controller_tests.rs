@@ -16,7 +16,7 @@ fn walked(s: &Settings, velocity: f32, wheel: f32) -> f32 {
         if o.amplitudes != last {
             last = o.amplitudes;
             for i in 0..o.count {
-                change += (o.amplitudes[i] - o.old[i]).abs();
+                change += (o.amplitudes[i] - o.old_amp_ext[i]).abs();
             }
             cycles += o.count;
         }

@@ -869,6 +869,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "eng-chorus"
+version = "0.0.1"
+
+[[package]]
+name = "eng-delay"
+version = "0.0.1"
+
+[[package]]
+name = "eng-diode"
+version = "0.0.1"
+
+[[package]]
+name = "eng-phaser"
+version = "0.0.1"
+
+[[package]]
+name = "eng-reverb"
+version = "0.0.1"
+
+[[package]]
 name = "epaint"
 version = "0.31.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -991,10 +1011,15 @@ version = "0.1.0"
 
 [[package]]
 name = "gendy1"
-version = "1.1.6"
+version = "1.2.0"
 dependencies = [
  "cc",
  "clap-wrapper",
+ "eng-chorus",
+ "eng-delay",
+ "eng-diode",
+ "eng-phaser",
+ "eng-reverb",
  "gendy-dsp",
  "nih_plug",
  "nih_plug_egui",

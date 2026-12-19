@@ -6,13 +6,15 @@ pub(crate) const OVERSAMPLING: usize = 4;
 
 /// What a ramp that starts at time 0 lacks after smoothing with a cubic B-spline,
 /// `t` samples from the corner, for a slope change of one per sample.
+#[inline(always)]
 pub(crate) fn blamp_residual(t: f32) -> f32 {
     let x = t.abs();
     if x < 1. {
-        ((((3. * x - 10.) * x * x + 40.) * x - 60.) * x + 28.) / 120.
+        ((((3. * x - 10.) * x * x + 40.) * x - 60.) * x + 28.) * (1. / 120.)
     } else if x < 2. {
         let y = 2. - x;
-        y * y * y * y * y / 120.
+        let y2 = y * y;
+        y2 * y2 * y * (1. / 120.)
     } else {
         0.
     }
@@ -21,29 +23,35 @@ pub(crate) fn blamp_residual(t: f32) -> f32 {
 /// Four samples in flight: a corner reaches two samples back and two ahead, so the
 /// output is two oversampled steps late.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Corners([f32; 4]);
+pub(crate) struct Corners(pub(crate) [f32; 4]);
 impl Corners {
+    #[inline(always)]
     pub fn step(&mut self) {
         self.0 = [self.0[1], self.0[2], self.0[3], 0.];
     }
     /// A change in slope (per sample), `ago` samples before the current one (0..=1).
+    #[inline(always)]
     pub fn add(&mut self, slope_change: f32, ago: f32) {
         self.0[0] += slope_change * blamp_residual(2. - ago);
         self.0[1] += slope_change * blamp_residual(1. - ago);
         self.0[2] += slope_change * blamp_residual(ago);
         self.0[3] += slope_change * blamp_residual(1. + ago);
     }
+    #[inline(always)]
     pub fn output(&mut self, value: f32) -> f32 {
         self.0[2] += value;
         self.0[0]
     }
 }
 
+/// Maximum base-rate frames rendered in one voice-major block.
+pub(crate) const BLOCK: usize = 32;
+
 const TAPS: usize = 128;
 /// Linear-phase low-pass: flat to 0.41 of the output rate, 80 dB down from 0.59 of it, so
 /// what folds back lands above 0.41 (19.7 kHz at 48 kHz). Delay: 16 output samples.
 pub(crate) struct Decimator {
-    taps: [f32; TAPS],
+    taps: [f32; TAPS / 2],
     // Written twice, so a window is always contiguous.
     history: [[f32; 2 * TAPS]; 2],
     position: usize,
@@ -67,8 +75,9 @@ impl Decimator {
             *tap = w.sin() / w * bessel(beta * (1. - edge * edge).max(0.).sqrt());
         }
         let total: f64 = taps.iter().sum();
+        let half = std::array::from_fn(|i| (taps[i] / total) as f32);
         Self {
-            taps: taps.map(|t| (t / total) as f32),
+            taps: half,
             history: [[0.; 2 * TAPS]; 2],
             position: 0,
         }
@@ -76,26 +85,65 @@ impl Decimator {
     pub fn clear(&mut self) {
         self.history = [[0.; 2 * TAPS]; 2];
     }
+    #[inline(always)]
+    fn dot_symmetric(h: &[f32; TAPS], taps: &[f32; TAPS / 2]) -> f32 {
+        const HALF: usize = TAPS / 2;
+        let mut l0 = 0f32;
+        let mut l1 = 0f32;
+        let mut l2 = 0f32;
+        let mut l3 = 0f32;
+        let mut k = 0;
+        while k < HALF {
+            l0 += (h[k] + h[TAPS - 1 - k]) * taps[k];
+            l1 += (h[k + 1] + h[TAPS - 2 - k]) * taps[k + 1];
+            l2 += (h[k + 2] + h[TAPS - 3 - k]) * taps[k + 2];
+            l3 += (h[k + 3] + h[TAPS - 4 - k]) * taps[k + 3];
+            k += 4;
+        }
+        (l0 + l1) + (l2 + l3)
+    }
+    #[inline]
     pub fn process(&mut self, input: &[[f32; OVERSAMPLING]; 2]) -> [f32; 2] {
         let mut out = [0.; 2];
+        let pos = self.position;
+        let start = pos + OVERSAMPLING;
         for ((history, input), out) in self.history.iter_mut().zip(input).zip(&mut out) {
-            history[self.position..self.position + OVERSAMPLING].copy_from_slice(input);
-            history[self.position + TAPS..self.position + TAPS + OVERSAMPLING]
-                .copy_from_slice(input);
-            let start = self.position + OVERSAMPLING;
-            let mut lanes = [0f32; 8];
-            for (x, t) in history[start..start + TAPS]
-                .chunks_exact(8)
-                .zip(self.taps.chunks_exact(8))
-            {
-                for i in 0..8 {
-                    lanes[i] += x[i] * t[i];
-                }
-            }
-            *out = lanes.iter().sum();
+            history[pos..pos + OVERSAMPLING].copy_from_slice(input);
+            history[pos + TAPS..pos + TAPS + OVERSAMPLING].copy_from_slice(input);
+            let h: &[f32; TAPS] = history[start..start + TAPS].try_into().unwrap();
+            *out = Self::dot_symmetric(h, &self.taps);
         }
-        self.position = (self.position + OVERSAMPLING) % TAPS;
+        self.position = (pos + OVERSAMPLING) & (TAPS - 1);
         out
+    }
+    /// Decimate `len <= BLOCK` frames (each `OVERSAMPLING` input samples) channel-major so
+    /// the FIR taps stay hot in registers across the whole block.
+    #[inline]
+    pub fn process_block(
+        &mut self,
+        input: &[[f32; BLOCK * OVERSAMPLING]; 2],
+        len: usize,
+        out: &mut [[f32; 2]],
+    ) {
+        let mut pos = self.position;
+        for c in 0..2 {
+            let history = &mut self.history[c];
+            let inp = &input[c];
+            let mut p = pos;
+            for f in 0..len {
+                let src = &inp[f * OVERSAMPLING..f * OVERSAMPLING + OVERSAMPLING];
+                history[p..p + OVERSAMPLING].copy_from_slice(src);
+                history[p + TAPS..p + TAPS + OVERSAMPLING].copy_from_slice(src);
+                let start = p + OVERSAMPLING;
+                let h: &[f32; TAPS] = history[start..start + TAPS].try_into().unwrap();
+                out[f][c] = Self::dot_symmetric(h, &self.taps);
+                p = (p + OVERSAMPLING) & (TAPS - 1);
+            }
+            if c == 1 {
+                pos = p;
+            }
+        }
+        self.position = pos;
     }
 }
 

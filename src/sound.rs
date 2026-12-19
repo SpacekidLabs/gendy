@@ -66,7 +66,7 @@ impl GendyParams {
     /// Every parameter of the sound, with its value in `s`.
     pub fn sound(&self, s: &Settings) -> Vec<Value> {
         let second = &s.interact.second;
-        vec![
+        let mut values = vec![
             of(&self.amplitude, s.amplitude),
             of(&self.time, s.time),
             of(&self.rate, s.rate),
@@ -99,7 +99,17 @@ impl GendyParams {
             of(&self.seed, s.seed as i32),
             of(&self.retrigger, s.retrigger),
             of(&self.even, s.even),
-        ]
+        ];
+        for (i, f) in self.fx.iter().enumerate() {
+            let spec = &crate::fx::SPECS[i];
+            values.push(of(&f.on, false));
+            values.push(of(&f.mode, spec.def_mode as i32));
+            for j in 0..crate::fx::KNOBS {
+                values.push(of(f.knob(j), spec.knobs[j].def));
+            }
+            values.push(of(&f.mix, spec.mix));
+        }
+        values
     }
 }
 /// Set them all, each as one gesture the host can record.
@@ -237,6 +247,7 @@ pub(crate) mod tests {
             "vel-squeeze",
             "bend-range",
             "reset-shape",
+            "edits",
         ];
         expected.sort();
         let mut others = others;

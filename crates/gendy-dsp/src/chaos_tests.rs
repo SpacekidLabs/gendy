@@ -55,7 +55,7 @@ fn structure(distribution: Distribution) -> (f32, f32) {
         let durations = o.durations;
         o.evolve(&s, 220.);
         for i in 0..o.count {
-            let change = o.amplitudes[i] - o.old[i];
+            let change = o.amplitudes[i] - o.old_amp_ext[i];
             let time = o.durations[i] - durations[i];
             sums[0] += change * last[i];
             sums[1] += change * change;

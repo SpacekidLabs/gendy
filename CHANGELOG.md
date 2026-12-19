@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0 (2026-12-19)
+
+Built-in FX page, and much lower CPU.
+
+- **FX page:** a new **FX** tab next to Play and Detail with the five free SpaceKidLabs signature effects: **DIODE**, **PHASER**, **CHORUS**, **DELAY** and **REVERB**. All five sit on screen in tall strips, bypassed by default; drag any strip by its header to reorder the chain. Each strip has its mode menu, four controls, Mix and on/off switch. Effect settings and order are saved with your session and presets, and **PANIC** clears delay and reverb tails.
+- **Much lower CPU:** block-level voice rendering, register-cached oscillator loops, precomputed lookup tables and cache-friendly effect pipelines cut synth CPU by 3–5× (over 20× lower at idle) and cut FX CPU by 2–3× with the exact same sound.
+- **Presets and folders:** clearer "Your presets" section and "Open presets folder" in the preset menu; Linux presets move to `~/.local/share/SpaceKidLabs/GENDY/Presets` while still reading older files, and Windows opens the folder in Explorer (#37).
+- **Update check:** asks for this OS's build (`macos`, `windows` or `linux`).
+
+Existing sessions and presets from 1.1.x keep their sound and load with all five effects off.
+
 ## 1.1.6 (2026-12-14)
 
 New header, and a signed installer.

@@ -74,6 +74,16 @@ impl Default for InteractParams {
     }
 }
 impl InteractParams {
+    #[inline]
+    pub fn is_smoothing(&self) -> bool {
+        self.amount.smoothed.is_smoothing()
+            || self.amplitude.smoothed.is_smoothing()
+            || self.time.smoothed.is_smoothing()
+            || self.rate.smoothed.is_smoothing()
+            || self.curve.smoothed.is_smoothing()
+            || self.smoothness.smoothed.is_smoothing()
+            || self.range.smoothed.is_smoothing()
+    }
     pub fn settings(&self) -> InteractSettings {
         InteractSettings {
             amount: self.amount.smoothed.next(),
@@ -89,6 +99,25 @@ impl InteractParams {
                 walk: Walk {
                     smoothness: self.smoothness.smoothed.next(),
                     range: self.range.smoothed.next(),
+                },
+            },
+        }
+    }
+    pub fn settings_step(&self, steps: u32) -> InteractSettings {
+        InteractSettings {
+            amount: self.amount.smoothed.next_step(steps),
+            mode: self.mode.value().dsp(),
+            second: SecondOscillator {
+                freeze: self.freeze.value(),
+                amplitude: self.amplitude.smoothed.next_step(steps),
+                time: self.time.smoothed.next_step(steps),
+                rate: self.rate.smoothed.next_step(steps),
+                points: self.points.value() as usize,
+                curve: self.curve.smoothed.next_step(steps),
+                distribution: self.distribution.value().dsp(),
+                walk: Walk {
+                    smoothness: self.smoothness.smoothed.next_step(steps),
+                    range: self.range.smoothed.next_step(steps),
                 },
             },
         }
