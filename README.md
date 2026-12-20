@@ -72,7 +72,7 @@ Eight MIDI voices plus the independent drone. GENDY responds to the mod wheel (C
 
 ### FX
 
-Five built-in SpaceKidLabs signature effects in series — **DIODE** (asymmetric diode clipper & odd harmonics), **PHASER** (multi-stage phaser with Free, Sync and Hits modes), **CHORUS** (bucket-brigade chorus with golden-ratio motion), **DELAY** (Tape, BBD, Dub, Reverse and Bounce) and **REVERB** (Room, Hall, Room Hall, Spring A/B, Bloom and Moving). All five start bypassed so existing presets stay dry; click **OFF / ON** at the bottom of a strip to switch an effect in, and drag a strip by its header to reorder the chain. Every FX control is automatable and saved with sessions and presets; **PANIC** clears active tails.
+The **FX** page runs the sound through five SpaceKidLabs signature effects, left to right: **DIODE** (two diodes clip the wave, with a blend to odd harmonics), **PHASER** (Free, Sync to the DAW's tempo, or Hits), **CHORUS** (Golden or Plain), **DELAY** (Tape, BBD, Dub, Reverse, Bounce) and **REVERB** (Room, Hall, Room Hall, Spring A and B, Bloom, Moving). They all start off, so older presets sound as they did. Click **OFF / ON** at the bottom of a strip to switch an effect in, and drag a strip by its name to move it. The effects are saved with your sessions and presets, and **PANIC** cuts their tails.
 
 ### Presets
 
