@@ -83,7 +83,8 @@ impl Browser {
         match &self.reference {
             Some((_, Some(values))) if sound::matches(values) => chosen.name(),
             Some((_, None)) => format!("{} (no file)", chosen.name()),
-            _ => format!("{} (changed)", chosen.name()),
+            // A dot: the sound was edited since it was loaded.
+            _ => format!("{}  •", chosen.name()),
         }
     }
     /// Randomise, and the way back.
@@ -212,7 +213,7 @@ impl Browser {
                     self.entries(ui, p, setter, shared, &chosen);
                 })
                 .response
-                .on_hover_text("Presets: choose one, save, rename, or open the presets folder");
+                .on_hover_text("Presets: choose one, save, rename, or open the presets folder.\nA dot after the name: you changed the sound since loading it.");
         });
         self.dialog(ui, p);
     }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.2 (unreleased)
+
+Small tidying of the window. The sound is the same.
+
+- **Play:** the value rings on the WAVE knobs show (they were green on green). The mutation field names its axes and shows Time and Amplitude in %. A lamp in INTERACT's title row says whether oscillator 2 is on. Thin dotted lines group the SOUND knobs.
+- **Top bar:** the preset box is wider and an edited sound has a dot after its name instead of a cut-off "(changed)". POLY and MONO are one switch. DRONE and FREEZE are neutral while they're off.
+- **Detail:** WALK is blue, so oscillator 1's green shows on its knobs, and each oscillator has its colour beside its name. Oscillator Two's values have room, and its buttons sit in even columns.
+- **FX:** Feedback and Pre-delay are written in full.
+- **Footer:** the voice dots and the level meter no longer look lit when nothing plays.
+
 ## 1.2.1 (2026-12-22)
 
 Fixes for the AU (Logic Pro, GarageBand, Ableton Live). The sound is the same.

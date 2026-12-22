@@ -27,7 +27,13 @@ impl State {
     }
 }
 
-fn title_case(s: &str) -> String {
+/// A knob's label: its name in the effect, in full where that shortens it.
+fn knob_label(s: &str) -> String {
+    match s {
+        "FEEDBK" => return "Feedback".into(),
+        "PRE" => return "Pre-delay".into(),
+        _ => {}
+    }
     let mut c = s.chars();
     c.next()
         .map(|f| f.to_string() + &c.as_str().to_lowercase())
@@ -305,7 +311,7 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         f.knob(0),
         pos2(cx, r.top() + 136.),
         29.,
-        &title_case(spec.knobs[0].name),
+        &knob_label(spec.knobs[0].name),
         arc_color(fx, false),
         spec.knobs[0].hint,
         on,
@@ -322,15 +328,15 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
 
     // 2x2 grid of medium knobs: k2, k3 on row 1; k4, Mix on row 2.
     let cols = [r.left() + 48., r.right() - 48.];
-    let row1_y = r.top() + 272.;
-    let row2_y = r.top() + 388.;
+    let row1_y = r.top() + 276.;
+    let row2_y = r.top() + 399.;
     fx_knob(
         ui,
         page.setter,
         f.knob(1),
         pos2(cols[0], row1_y),
         21.,
-        &title_case(spec.knobs[1].name),
+        &knob_label(spec.knobs[1].name),
         arc_color(fx, false),
         spec.knobs[1].hint,
         on,
@@ -342,7 +348,7 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         f.knob(2),
         pos2(cols[1], row1_y),
         21.,
-        &title_case(spec.knobs[2].name),
+        &knob_label(spec.knobs[2].name),
         arc_color(fx, false),
         spec.knobs[2].hint,
         on,
@@ -354,7 +360,7 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         f.knob(3),
         pos2(cols[0], row2_y),
         21.,
-        &title_case(spec.knobs[3].name),
+        &knob_label(spec.knobs[3].name),
         arc_color(fx, false),
         spec.knobs[3].hint,
         on,

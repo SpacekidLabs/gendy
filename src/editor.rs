@@ -23,6 +23,8 @@ pub(crate) const LILAC: Color32 = Color32::from_rgb(190, 175, 249);
 pub(crate) const YELLOW: Color32 = Color32::from_rgb(255, 231, 128);
 pub(crate) const GRID: Color32 = Color32::from_rgb(227, 225, 208);
 pub(crate) const GREEN: Color32 = Color32::from_rgb(70, 171, 104);
+/// The level meter's bars with no sound in them.
+const IDLE: Color32 = Color32::from_rgb(208, 208, 196);
 
 pub(crate) fn surface(ui: &Ui, rect: Rect, radius: u8, fill: Color32) {
     ui.painter().rect_filled(rect, radius, fill);
@@ -173,8 +175,81 @@ pub(crate) fn icon_button(ui: &mut Ui, rect: Rect, enabled: bool, icon: Icon) ->
     }
     response
 }
-pub(crate) fn button(ui: &mut Ui, rect: Rect, label: &str, active: bool) -> Response {
-    tinted_button(ui, rect, label, if active { MINT } else { PANEL })
+/// Choices joined in one bar. `now` is the chosen one; returns the one just clicked.
+fn segments(ui: &mut Ui, bar: Rect, labels: &[&str], now: usize) -> Option<usize> {
+    let mut picked = None;
+    let last = labels.len() - 1;
+    let w = bar.width() / labels.len() as f32;
+    ui.painter().rect_filled(bar, 9, PANEL);
+    for (i, label) in labels.iter().enumerate() {
+        let r = Rect::from_min_size(
+            pos2(bar.left() + i as f32 * w, bar.top()),
+            vec2(w, bar.height()),
+        );
+        let mut response = ui
+            .interact(r, ui.id().with("segment").with(label), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if *label == "MONO" {
+            response = response.on_hover_text(
+                "Last-note priority with legato and glide. The drone remains independent.",
+            );
+        }
+        let (left, right) = (if i == 0 { 9 } else { 0 }, if i == last { 9 } else { 0 });
+        let corners = CornerRadius {
+            nw: left,
+            sw: left,
+            ne: right,
+            se: right,
+        };
+        if i == now || response.is_pointer_button_down_on() {
+            ui.painter().rect_filled(r, corners, MINT);
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(r, corners, PANEL.gamma_multiply(0.94));
+        }
+        ui.painter().text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(12.),
+            INK,
+        );
+        if response.clicked() {
+            picked = Some(i);
+        }
+    }
+    // Subtle inset highlight + crisp dividers + outer ink border.
+    ui.painter().rect_stroke(
+        bar.shrink(2.),
+        7,
+        Stroke::new(1., Color32::from_white_alpha(90)),
+        StrokeKind::Inside,
+    );
+    for i in 1..labels.len() {
+        let x = bar.left() + i as f32 * w;
+        ui.painter().line_segment(
+            [pos2(x, bar.top() + 1.), pos2(x, bar.bottom() - 1.)],
+            Stroke::new(1.5, LINE),
+        );
+    }
+    ui.painter()
+        .rect_stroke(bar, 9, Stroke::new(2., LINE), StrokeKind::Inside);
+    picked
+}
+/// A lamp and a word at the right end of a panel's title row.
+pub(crate) fn status(ui: &Ui, right: Pos2, label: &str, on: bool) {
+    let text = ui.painter().text(
+        right,
+        Align2::RIGHT_CENTER,
+        label,
+        FontId::monospace(10.),
+        INK,
+    );
+    let at = pos2(text.left() - 9., right.y);
+    if on {
+        ui.painter().circle_filled(at, 3.6, GREEN);
+    }
+    ui.painter().circle_stroke(at, 3.6, Stroke::new(1.2, INK));
 }
 pub(crate) fn knob<P: Param>(
     ui: &mut Ui,
@@ -460,99 +535,43 @@ impl EditorView {
             page.p,
             page.setter,
             page.shared,
-            g.rect(490., 24., 264., 32.),
+            g.rect(490., 24., 334., 32.),
         );
-        let icons = g.rect(770., 24., 132., 32.);
+        let icons = g.rect(840., 24., 132., 32.);
         surface(ui, icons, 9, PANEL);
-        for x in [814., 858.] {
+        for x in [884., 928.] {
             ui.painter().line_segment(
                 [g.at(x, 30.), g.at(x, 50.)],
                 Stroke::new(1.2, INK.gamma_multiply(0.35)),
             );
         }
         self.browser
-            .save_button(ui, page.p, g.rect(770., 24., 44., 32.));
+            .save_button(ui, page.p, g.rect(840., 24., 44., 32.));
         self.browser.chance(
             ui,
             page.p,
             page.setter,
             page.shared,
-            [g.rect(814., 24., 44., 32.), g.rect(858., 24., 44., 32.)],
+            [g.rect(884., 24., 44., 32.), g.rect(928., 24., 44., 32.)],
         );
     }
     fn toolbar(&mut self, ui: &mut Ui, page: &Page) {
         let (g, p, setter) = (page.grid, page.p, page.setter);
-        // Joined PLAY | DETAIL | FX segmented tab bar (NAPKIN "GENDY · FX tab" round 1 pick T2).
+        // Joined PLAY | DETAIL | FX tab bar (NAPKIN "GENDY · FX tab" round 1 pick T2).
+        let tabs = [Tab::Play, Tab::Detail, Tab::Fx];
+        let now = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
         let bar = g.rect(20., 80., 266., 32.);
-        let seg_w = bar.width() / 3.;
-        ui.painter().rect_filled(bar, 9, PANEL);
-        let tabs = [
-            (Tab::Play, "PLAY"),
-            (Tab::Detail, "DETAIL"),
-            (Tab::Fx, "FX"),
-        ];
-        for (i, (tab, label)) in tabs.into_iter().enumerate() {
-            let sr = Rect::from_min_size(
-                pos2(bar.left() + i as f32 * seg_w, bar.top()),
-                vec2(seg_w, bar.height()),
-            );
-            let resp = ui
-                .interact(sr, ui.id().with("tab").with(label), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            let active = self.tab == tab;
-            let cr = CornerRadius {
-                nw: if i == 0 { 9 } else { 0 },
-                sw: if i == 0 { 9 } else { 0 },
-                ne: if i == 2 { 9 } else { 0 },
-                se: if i == 2 { 9 } else { 0 },
-            };
-            if active || resp.is_pointer_button_down_on() {
-                ui.painter().rect_filled(sr, cr, MINT);
-            } else if resp.hovered() {
-                ui.painter().rect_filled(sr, cr, PANEL.gamma_multiply(0.94));
+        if let Some(i) = segments(ui, bar, &["PLAY", "DETAIL", "FX"], now) {
+            if self.tab != tabs[i] {
+                self.fx.close();
             }
-            ui.painter().text(
-                sr.center(),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(12.),
-                INK,
-            );
-            if resp.clicked() {
-                if self.tab != tab {
-                    self.fx.close();
-                }
-                self.tab = tab;
-            }
+            self.tab = tabs[i];
         }
-        // Subtle inset highlight + crisp dividers + outer ink border.
-        ui.painter().rect_stroke(
-            bar.shrink(2.),
-            7,
-            Stroke::new(1., Color32::from_white_alpha(90)),
-            StrokeKind::Inside,
-        );
-        for i in 1..3 {
-            let x = bar.left() + i as f32 * seg_w;
-            ui.painter().line_segment(
-                [pos2(x, bar.top() + 1.), pos2(x, bar.bottom() - 1.)],
-                Stroke::new(1.5, LINE),
-            );
-        }
-        ui.painter()
-            .rect_stroke(bar, 9, Stroke::new(2., LINE), StrokeKind::Inside);
 
         dotted_divider(ui, g.at(298., 0.).x, g.at(0., 80.).y, g.at(0., 112.).y);
-        if button(ui, g.rect(312., 80., 84., 32.), "POLY / 8", !p.mono.value()).clicked() {
-            change(setter, &p.mono, false);
-        }
-        if button(ui, g.rect(404., 80., 74., 32.), "MONO", p.mono.value())
-            .on_hover_text(
-                "Last-note priority with legato and glide. The drone remains independent.",
-            )
-            .clicked()
-        {
-            change(setter, &p.mono, true);
+        let voices = g.rect(312., 80., 164., 32.);
+        if let Some(i) = segments(ui, voices, &["POLY / 8", "MONO"], p.mono.value() as usize) {
+            change(setter, &p.mono, i == 1);
         }
         page.switch(
             ui,
@@ -587,7 +606,7 @@ impl EditorView {
                 g.rect(766., 80., 130., 32.),
                 &p.drone,
                 &label,
-                YELLOW,
+                PANEL,
                 "Hold the last note played (C3 if none). Play over it freely: it keeps its pitch until you switch it off.",
             );
         });
@@ -601,9 +620,13 @@ fn footer(ui: &Ui, page: &Page) {
     let g = page.grid;
     let voices = page.shared.voices.load(Ordering::Relaxed);
     for i in 0..8 {
-        let fill = if i < voices { GREEN } else { INK };
-        ui.painter()
-            .circle_filled(g.at(30. + i as f32 * 12., 675.), 3., fill);
+        let at = g.at(30. + i as f32 * 12., 675.);
+        if i < voices {
+            ui.painter().circle_filled(at, 3., GREEN);
+        } else {
+            ui.painter()
+                .circle_stroke(at, 3., Stroke::new(1.2, MUTED.gamma_multiply(0.7)));
+        }
     }
     mono(
         ui,
@@ -618,14 +641,14 @@ fn footer(ui: &Ui, page: &Page) {
         let fill = match i as f32 / 24. < level {
             true if i > 20 => CORAL,
             true => GREEN,
-            false => MUTED,
+            false => IDLE,
         };
         ui.painter()
-            .rect_filled(g.rect(816. + i as f32 * 4., 670., 2., 9.), 1, fill);
+            .rect_filled(g.rect(830. + i as f32 * 4., 670., 2., 9.), 1, fill);
     }
     mono(
         ui,
-        g.at(928., 669.),
+        g.at(938., 669.),
         concat!("v", env!("CARGO_PKG_VERSION")),
         9.,
         MUTED,

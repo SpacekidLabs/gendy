@@ -1,8 +1,8 @@
 //! The front page: the wave, its mutation, and the sound.
 use crate::{
     editor::{
-        colored_card, mono, surface, tinted_button, Page, BARRIERS, BG, BLUE, CHAOTIC, CORAL, GRID,
-        INK, LILAC, MINT, MUTED, PANEL, PINK, RANDOM, YELLOW,
+        colored_card, dotted_divider, mono, status, surface, tinted_button, Page, BARRIERS, BG,
+        BLUE, CHAOTIC, CORAL, GREEN, GRID, INK, LILAC, MINT, MUTED, PANEL, PINK, RANDOM, YELLOW,
     },
     interact::Mode,
     sound::set,
@@ -106,7 +106,7 @@ fn waveform(ui: &mut Ui, page: &Page, resetting: &mut bool) {
     }
     path.push(nodes[count]);
     for stroke in [
-        Stroke::new(16., Color32::from_rgba_unmultiplied(132, 243, 162, 75)),
+        Stroke::new(15., Color32::from_rgb(221, 247, 212)),
         Stroke::new(6., MINT),
         Stroke::new(1.7, INK),
     ] {
@@ -137,7 +137,7 @@ fn waveform(ui: &mut Ui, page: &Page, resetting: &mut bool) {
         ui.painter().add(Shape::line(line, Stroke::new(1.7, INK)));
     }
     let fill = if p.reset_shape.value() { MINT } else { CORAL };
-    let reset = tinted_button(ui, g.rect(448., 315., 72., 32.), "RESET", fill)
+    let reset = tinted_button(ui, g.rect(450., 315., 79., 32.), "RESET", fill)
         .on_hover_text("Start all voices over from the shape. They evolve from there.");
     // A momentary parameter, so hosts can record it; the flag makes sure that a
     // press shorter than an audio block isn't missed.
@@ -151,10 +151,10 @@ fn waveform(ui: &mut Ui, page: &Page, resetting: &mut bool) {
     }
     page.switch(
         ui,
-        g.rect(532., 315., 80., 32.),
+        g.rect(535., 315., 79., 32.),
         &p.freeze,
         "FREEZE",
-        PINK,
+        BG,
         "Hold the waveform's current shape. Notes and envelopes keep playing.",
     );
 }
@@ -168,7 +168,7 @@ fn mutation(ui: &mut Ui, page: &Page) {
         12,
         Color32::from_rgb(254, 224, 230),
     );
-    let field = g.rect(667., 168., 202., 162.);
+    let field = g.rect(667., 171., 202., 155.);
     for x in 0..=11 {
         for y in 0..=8 {
             let at = vec2(x as f32 / 11., y as f32 / 8.) * field.size();
@@ -184,7 +184,7 @@ fn mutation(ui: &mut Ui, page: &Page) {
     ui.painter()
         .hline(field.x_range(), dot.y, Stroke::new(0.7, MUTED));
     ui.painter()
-        .circle_filled(dot, 22., Color32::from_rgba_unmultiplied(246, 135, 101, 65));
+        .circle_filled(dot, 22., CORAL.gamma_multiply(0.38));
     ui.painter()
         .circle_stroke(dot, 13., Stroke::new(1.2, MUTED));
     ui.painter().circle_filled(dot, 6.5, CORAL);
@@ -214,23 +214,46 @@ fn mutation(ui: &mut Ui, page: &Page) {
     response.on_hover_cursor(CursorIcon::Crosshair).on_hover_text(
         "Horizontal: time drift. Vertical: amplitude drift.\nLower left is stable; upper right is volatile.",
     );
+    // Which way each axis goes, on the field itself.
+    let small = FontId::monospace(8.);
+    ui.painter().text(
+        g.at(666., 163.),
+        Align2::LEFT_CENTER,
+        "↑ AMP",
+        small.clone(),
+        INK,
+    );
+    ui.painter().text(
+        g.at(870., 334.5),
+        Align2::RIGHT_CENTER,
+        "TIME →",
+        small,
+        INK,
+    );
     for (label, value, y) in [
-        ("TIME", p.time.value(), 158.),
-        ("AMP", p.amplitude.value(), 216.),
+        ("TIME", p.time.value(), 200.),
+        ("AMPLITUDE", p.amplitude.value(), 262.),
     ] {
-        mono(ui, g.at(897., y), label, 11., INK);
-        let r = g.rect(896., y + 17., 70., 28.);
-        surface(ui, r, 9, Color32::from_rgb(255, 232, 235));
+        ui.painter().text(
+            g.at(931., y),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::monospace(10.),
+            INK,
+        );
+        // The same box as under the knobs.
+        let r = g.rect(896., y + 11., 70., 25.);
+        ui.painter()
+            .rect_filled(r, 7, Color32::from_rgb(229, 255, 225));
+        ui.painter()
+            .rect_stroke(r, 7, Stroke::new(1.2, GREEN), StrokeKind::Inside);
         ui.painter().text(
             r.center(),
             Align2::CENTER_CENTER,
-            format!("{:02.0}", value * 100.),
-            FontId::monospace(15.),
-            Color32::from_rgb(168, 55, 15),
+            format!("{:.0}%", value * 100.),
+            FontId::monospace(11.),
+            INK,
         );
-    }
-    for (i, line) in ["DRAG", "X TIME", "Y AMP"].into_iter().enumerate() {
-        mono(ui, g.at(897., 288. + i as f32 * 14.), line, 10., INK);
     }
 }
 fn wave(ui: &mut Ui, page: &Page) {
@@ -242,7 +265,7 @@ fn wave(ui: &mut Ui, page: &Page) {
         &p.points,
         (80., 431.),
         "Points",
-        MINT,
+        CORAL,
         "Number of breakpoints in each waveform cycle.",
     );
     page.knob(
@@ -250,7 +273,7 @@ fn wave(ui: &mut Ui, page: &Page) {
         &p.curve,
         (181., 431.),
         "Roundness",
-        MINT,
+        CORAL,
         "Blend straight segments into smooth curves.",
     );
     page.knob(
@@ -258,7 +281,7 @@ fn wave(ui: &mut Ui, page: &Page) {
         &p.rate,
         (282., 431.),
         "Evolution",
-        MINT,
+        CORAL,
         "Speed of the random walk per oscillator cycle.",
     );
 }
@@ -282,42 +305,42 @@ fn interact(ui: &mut Ui, page: &Page) {
     .into_iter()
     .enumerate()
     {
-        let r = g.rect(472., 393. + i as f32 * 33., 142., 28.);
+        let r = g.rect(472., 397. + i as f32 * 37., 142., 31.);
         let fill = if d.mode.value() == mode { MINT } else { BG };
         if tinted_button(ui, r, label, fill).clicked() {
             set(page.setter, &d.mode, mode);
         }
     }
     let on = d.amount.value() > 0.;
-    let label = if on {
-        "Oscillator 2 is on"
-    } else {
-        "Oscillator 2 is off"
-    };
-    ui.painter().text(
-        g.at(543., 499.),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(11.),
-        INK,
-    );
+    let label = if on { "OSC 2 ON" } else { "OSC 2 OFF" };
+    status(ui, g.at(612., 383.), label, on);
 }
 fn walk(ui: &mut Ui, page: &Page) {
     let (g, p) = (page.grid, page.p);
     colored_card(ui, g.rect(638., 366., 342., 146.), YELLOW);
     page.title(ui, 654., 376., "05 / WALK");
-    for (label, y) in [("RANDOM", 405.), ("CHAOTIC", 439.), ("BARRIER", 473.)] {
-        mono(ui, g.at(654., y), label, 10., INK);
+    for (label, y) in [("RANDOM", 412.5), ("CHAOTIC", 449.5), ("BARRIER", 486.5)] {
+        ui.painter().text(
+            g.at(654., y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::monospace(10.),
+            INK,
+        );
     }
-    page.choices(ui, g.rect(714., 397., 252., 29.), &p.distribution, &RANDOM);
-    page.choices(ui, g.rect(714., 431., 252., 29.), &p.distribution, &CHAOTIC);
-    page.choices(ui, g.rect(714., 465., 252., 29.), &p.barriers, &BARRIERS);
+    page.choices(ui, g.rect(714., 397., 252., 31.), &p.distribution, &RANDOM);
+    page.choices(ui, g.rect(714., 434., 252., 31.), &p.distribution, &CHAOTIC);
+    page.choices(ui, g.rect(714., 471., 252., 31.), &p.barriers, &BARRIERS);
 }
 fn sound(ui: &mut Ui, page: &Page) {
-    let p = page.p;
-    colored_card(ui, page.grid.rect(20., 522., 960., 138.), BLUE);
+    let (g, p) = (page.grid, page.p);
+    colored_card(ui, g.rect(20., 522., 960., 138.), BLUE);
     page.title(ui, 36., 532., "06 / SOUND");
-    let x = |i: usize| (194. + i as f32 * 140., 571.);
+    let x = |i: usize| (194. + i as f32 * 140., 574.);
+    // Between the envelope, the tone and the output.
+    for x in [544., 824.] {
+        dotted_divider(ui, g.at(x, 0.).x, g.at(0., 542.).y, g.at(0., 644.).y);
+    }
     let glide = if p.mono.value() { CORAL } else { PANEL };
     page.knob(
         ui,

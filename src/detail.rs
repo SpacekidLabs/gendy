@@ -1,8 +1,8 @@
 //! The second page: both walks, the second oscillator, and what the keyboard does.
-//! Layout D from the 2026-12-14 NAPKIN round "GENDY · detail".
+//! Layout D from the 2026-12-14 NAPKIN round "GENDY · detail", tidied in "GENDY · polish".
 use crate::editor::{
-    colored_card, mono, surface, Page, BG, CHAOTIC, CORAL, GRID, INK, LILAC, MINT, PANEL, PINK,
-    RANDOM, YELLOW,
+    colored_card, dotted_divider, status, surface, Page, BG, BLUE, CHAOTIC, CORAL, GRID, INK,
+    LILAC, MINT, PANEL, PINK, RANDOM, YELLOW,
 };
 use gendy_dsp::{preview, Walk};
 use nih_plug_egui::egui::*;
@@ -23,29 +23,41 @@ fn col(i: usize) -> f32 {
 /// How both oscillators' points move: their two walk knobs and both walks in one picture.
 fn walk(ui: &mut Ui, page: &Page) {
     let (g, p, d) = (page.grid, page.p, &page.p.interact);
-    colored_card(ui, g.rect(20., 122., 960., 190.), MINT);
+    colored_card(ui, g.rect(20., 122., 960., 182.), BLUE);
     page.title(ui, 38., 134., "01 / WALK");
-    mono(ui, g.at(111., 162.), "OSC 1", 10., INK);
-    mono(ui, g.at(351., 162.), "OSC 2", 10., INK);
+    dotted_divider(ui, g.at(260., 0.).x, g.at(0., 160.).y, g.at(0., 290.).y);
+    // Each oscillator's colour, as on its knobs and in the picture.
+    for (label, x, colour) in [("OSC 1", 147., MINT), ("OSC 2", 387., CORAL)] {
+        let text = ui.painter().text(
+            g.at(x, 165.),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::monospace(10.),
+            INK,
+        );
+        let at = pos2(text.left() - 10., text.center().y);
+        ui.painter().circle_filled(at, 4.2, colour);
+        ui.painter().circle_stroke(at, 4.2, Stroke::new(1.2, INK));
+    }
     page.knob(
         ui,
         &p.smoothness,
-        (col(0), 222.),
+        (col(0), 215.),
         "Smoothness",
         MINT,
         SMOOTHNESS,
     );
-    page.knob(ui, &p.range, (col(1), 222.), "Range", MINT, RANGE);
+    page.knob(ui, &p.range, (col(1), 215.), "Range", MINT, RANGE);
     page.knob(
         ui,
         &d.smoothness,
-        (col(2), 222.),
+        (col(2), 215.),
         "Smoothness",
         CORAL,
         SMOOTHNESS,
     );
-    page.knob(ui, &d.range, (col(3), 222.), "Range", CORAL, RANGE);
-    let r = g.rect(508., 140., 454., 156.);
+    page.knob(ui, &d.range, (col(3), 215.), "Range", CORAL, RANGE);
+    let r = g.rect(508., 136., 458., 154.);
     surface(ui, r, 12, BG);
     let plot = r.shrink2(vec2(16., 12.));
     let y = |height: f32| plot.center().y - height * plot.height() * 0.46;
@@ -67,24 +79,30 @@ fn walk(ui: &mut Ui, page: &Page) {
 }
 fn two(ui: &mut Ui, page: &Page) {
     let (g, d) = (page.grid, &page.p.interact);
-    colored_card(ui, g.rect(20., 322., 960., 158.), PINK);
-    page.title(ui, 38., 334., "02 / OSCILLATOR TWO");
-    if d.amount.value() <= 0. {
-        mono(ui, g.at(206., 336.), "OFF", 10., INK.gamma_multiply(0.6));
-    }
+    colored_card(ui, g.rect(20., 314., 960., 166.), PINK);
+    page.title(ui, 38., 326., "02 / OSCILLATOR TWO");
+    let on = d.amount.value() > 0.;
+    let label = if on { "OSC 2 ON" } else { "OSC 2 OFF" };
+    status(ui, g.at(964., 333.), label, on);
     let hint = "Oscillator 2 evolves on its own. It sounds when Interact is above 0%.";
-    let k = |i: usize| (col(i), 402.);
+    let k = |i: usize| (col(i), 393.);
     page.knob(ui, &d.amplitude, k(0), "Amplitude", CORAL, hint);
     page.knob(ui, &d.time, k(1), "Time", CORAL, hint);
     page.knob(ui, &d.rate, k(2), "Evolution", CORAL, hint);
     page.knob(ui, &d.points, k(3), "Points", CORAL, hint);
     page.knob(ui, &d.curve, k(4), "Roundness", CORAL, hint);
-    // Both groups set the same parameter.
-    page.choices(ui, g.rect(628., 368., 334., 32.), &d.distribution, &RANDOM);
-    page.choices(ui, g.rect(628., 408., 241., 32.), &d.distribution, &CHAOTIC);
+    // Both groups set the same parameter. Three columns, 5 apart, as `choices` puts them.
+    let w = (338. - 2. * 5.) / 3.;
+    page.choices(ui, g.rect(628., 363., 338., 34.), &d.distribution, &RANDOM);
+    page.choices(
+        ui,
+        g.rect(628., 405., 2. * w + 5., 34.),
+        &d.distribution,
+        &CHAOTIC,
+    );
     page.switch(
         ui,
-        g.rect(874., 408., 88., 32.),
+        g.rect(966. - w, 405., w, 34.),
         &d.freeze,
         "FREEZE",
         BG,
@@ -95,7 +113,7 @@ fn two(ui: &mut Ui, page: &Page) {
 fn bottom(ui: &mut Ui, page: &Page) {
     let (g, p) = (page.grid, page.p);
     let (y, h) = (490., 170.);
-    let ky = y + 74.;
+    let ky = y + 79.;
     colored_card(ui, g.rect(20., y, 475., h), YELLOW);
     page.title(ui, 38., y + 12., "03 / PLAYING");
     let c = |i: usize| (80. + i as f32 * 112., ky);
@@ -143,7 +161,7 @@ fn bottom(ui: &mut Ui, page: &Page) {
     );
     page.switch(
         ui,
-        g.rect(648., ky - 37., 314., 34.),
+        g.rect(652., ky - 38., 314., 34.),
         &p.retrigger,
         "RESTART ON EACH NOTE",
         PANEL,
@@ -151,7 +169,7 @@ fn bottom(ui: &mut Ui, page: &Page) {
     );
     page.switch(
         ui,
-        g.rect(648., ky + 7., 314., 34.),
+        g.rect(652., ky + 4., 314., 34.),
         &p.even,
         "EVEN ACROSS PITCH",
         PANEL,
