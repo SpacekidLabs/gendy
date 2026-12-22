@@ -326,6 +326,42 @@ fn routes_come_and_go_without_a_click() {
         assert!(step < 1.35 * normal, "{target:?} {step} {normal}");
     }
 }
+#[test]
+fn moving_points_do_not_wear_the_wave_down() {
+    for freeze in [false, true] {
+        let s = Settings {
+            freeze,
+            curve: 0.1,
+            shape: Shape::Saw,
+            points: 9,
+            ..Settings::default()
+        };
+        let mut m = route(Source::Lfo, Target::Points, 0.5);
+        m.lfo.shape = Shape::Random;
+        m.lfo.pace = Pace::Hz(6.);
+        let play = |m: &Modulation| {
+            let mut e = Engine::new(SR);
+            e.restart_shapes(Shape::Saw, 9);
+            e.note_on(0, 57, 0.8);
+            render(&mut e, &s, m, 4 * SR as usize)[2 * SR as usize..].to_vec()
+        };
+        let level = |x: &[[f32; 2]]| {
+            let power: f32 = x.iter().map(|x| x[0] * x[0]).sum();
+            10. * (power / x.len() as f32).log10()
+        };
+        // What is left below the note: an average over whole cycles of 220 Hz.
+        let low = |x: &[[f32; 2]]| {
+            let window = (5. * SR / 220.).round() as usize;
+            x.chunks_exact(window)
+                .map(|x| (x.iter().map(|x| x[0]).sum::<f32>() / window as f32).abs())
+                .fold(0f32, f32::max)
+        };
+        let (still, moving) = (play(&route(Source::Lfo, Target::Points, 1e-6)), play(&m));
+        let lost = level(&still) - level(&moving);
+        assert!(lost.abs() < 2.5, "freeze {freeze}: {lost} dB");
+        assert!(low(&moving) < 0.02, "freeze {freeze}: {}", low(&moving));
+    }
+}
 /// The largest kink: what a click adds to a dark sound.
 fn largest_kink(x: &[[f32; 2]]) -> f32 {
     x.windows(4)

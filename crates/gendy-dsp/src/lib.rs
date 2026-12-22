@@ -271,6 +271,8 @@ pub struct Oscillator {
     /// Amplitude and time.
     chaos: [Chaos; 2],
     count: usize,
+    /// The number of points keeps moving, so a change of it may not wear the wave down.
+    pub(crate) keep_level: bool,
     mean: f32,
     old_mean: f32,
     /// Read position minus carrier phase (0 unless another oscillator modulates it).
@@ -323,6 +325,7 @@ impl Oscillator {
             lengths: Track::new(),
             chaos: [Chaos::new(), Chaos::new()],
             count: 12,
+            keep_level: false,
             mean: 0.,
             old_mean: 0.,
             displacement: 0.,
@@ -389,8 +392,18 @@ impl Oscillator {
             self.tight.follow(&self.heights);
             self.squeezed_dirty = false;
         }
+        let mut even = [0f32; MAX_POINTS + 1];
+        if self.keep_level {
+            for (i, edge) in even.iter_mut().enumerate().take(count + 1) {
+                *edge = i as f32 / count as f32;
+            }
+        }
         // Resample the existing shape so a point-count change preserves its boundary.
         for heights in [&mut self.amplitudes, &mut self.free, &mut self.squeezed] {
+            let before = self.keep_level.then(|| {
+                let mean = Self::mean_of(heights, &self.edges, self.count);
+                (mean, Self::level_of(heights, &self.edges, self.count, mean))
+            });
             let mut resampled = [0.; MAX_POINTS];
             for (i, height) in resampled.iter_mut().enumerate().take(count) {
                 let phase = i as f32 / count as f32;
@@ -398,6 +411,13 @@ impl Oscillator {
                 *height = Self::read(heights, &self.edges, self.count, segment, phase, curve);
             }
             *heights = resampled;
+            if let Some((mean, level)) = before {
+                let now = Self::mean_of(heights, &even, count);
+                let gain = level / Self::level_of(heights, &even, count, now).max(1e-4);
+                for height in &mut heights[..count] {
+                    *height = ((*height - now) * gain.clamp(0.5, 2.) + mean).clamp(-1., 1.);
+                }
+            }
         }
         self.heights.resize(self.count, count);
         self.tight.resize(self.count, count);
@@ -517,13 +537,26 @@ impl Oscillator {
             self.squeezed_dirty = true;
         }
     }
+    fn mean_of(heights: &[f32; MAX_POINTS], edges: &[f32; MAX_POINTS + 1], n: usize) -> f32 {
+        (0..n)
+            .map(|i| (heights[i] + heights[(i + 1) % n]) * 0.5 * (edges[i + 1] - edges[i]))
+            .sum()
+    }
     /// RMS of the wave without its mean, as straight segments.
     fn level(&self) -> f32 {
-        let power: f32 = (0..self.count)
+        Self::level_of(&self.amplitudes, &self.edges, self.count, self.mean)
+    }
+    fn level_of(
+        heights: &[f32; MAX_POINTS],
+        edges: &[f32; MAX_POINTS + 1],
+        n: usize,
+        mean: f32,
+    ) -> f32 {
+        let power: f32 = (0..n)
             .map(|i| {
-                let a = self.amplitudes[i] - self.mean;
-                let b = self.amplitudes[(i + 1) % self.count] - self.mean;
-                (a * a + a * b + b * b) / 3. * (self.edges[i + 1] - self.edges[i])
+                let a = heights[i] - mean;
+                let b = heights[(i + 1) % n] - mean;
+                (a * a + a * b + b * b) / 3. * (edges[i + 1] - edges[i])
             })
             .sum();
         power.max(0.).sqrt()
@@ -1687,6 +1720,7 @@ impl Voice {
     ) {
         let mut s = *s;
         let level = self.mods.apply(m, &mut s);
+        self.oscillator.keep_level = m.moves(Target::Points);
         if self.link.0 != s.interact.amount || self.link.1 != s.interact.mode {
             self.link = (
                 s.interact.amount,
@@ -2365,7 +2399,11 @@ impl Engine {
                 }
             }
             self.decimator.process_block(&bus, len, chunk);
-            self.modulated = false;
+            if std::mem::take(&mut self.modulated) {
+                for v in self.voices.iter_mut().chain([&mut self.drone]) {
+                    v.oscillator.keep_level = false;
+                }
+            }
             self.split = 0;
             self.finish(chunk, s.gain);
         }
