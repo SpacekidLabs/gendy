@@ -488,6 +488,32 @@ mod tests {
         );
     }
     #[test]
+    fn presets_from_before_the_mod_page_have_no_routes() {
+        let p = GendyParams::default();
+        let mut old = to_json(&p, &wild(&p));
+        let saved = old["params"].as_object_mut().unwrap();
+        let all = saved.len();
+        saved.retain(|id, _| {
+            !["r-", "lfo", "env-", "walk"]
+                .iter()
+                .any(|new| id.starts_with(new))
+        });
+        assert_eq!(all - saved.len(), 98 + 16);
+        let routes: Vec<ParamPtr> = p
+            .modulation
+            .routes
+            .iter()
+            .flat_map(|r| r.all().map(|a| a.as_ptr()))
+            .collect();
+        let values = from_json(&p, &old).unwrap();
+        let mut found = 0;
+        for v in values.iter().filter(|v| routes.contains(&v.param)) {
+            assert_eq!(unsafe { v.param.preview_plain(v.normalized) }, 0.);
+            found += 1;
+        }
+        assert_eq!(found, 98);
+    }
+    #[test]
     fn changed_means_different_from_the_chosen_preset() {
         let p = GendyParams::default();
         let (_temp, bank) = Temp::new("changed");

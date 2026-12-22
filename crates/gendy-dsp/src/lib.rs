@@ -5,12 +5,18 @@ pub mod analysis;
 mod bandlimit;
 mod chaos;
 mod interact;
+mod modulation;
 mod presets;
 mod random;
 use bandlimit::{Corners, Decimator, BLOCK, OVERSAMPLING};
 use chaos::Chaos;
 pub use interact::{InteractSettings, Interaction, SecondOscillator};
 use interact::{Link, SecondVoice};
+use modulation::Mods;
+pub use modulation::{
+    lfo_wave, Clock, Envelope, Lfo, Modulation, Pace, SlowWalk, Source, SourcePicture, Target,
+    SOURCES, TARGETS,
+};
 pub use presets::{factory_preset, FACTORY_NAMES};
 pub use random::random_sound;
 #[cfg(test)]
@@ -25,6 +31,8 @@ mod click_tests;
 mod controller_tests;
 #[cfg(test)]
 mod interact_tests;
+#[cfg(test)]
+mod modulation_tests;
 mod shape;
 #[cfg(test)]
 mod shape_tests;
@@ -1207,6 +1215,13 @@ struct Voice {
     pan_gains: [f32; 2],
     vel_mut_key: f32,
     vel_mut_push: f32,
+    /// This note's own LFO, envelope and walk, and what `render_modulated` keeps.
+    mods: Mods,
+    pressure: f32,
+    link: (f32, Interaction, Option<Link>),
+    /// Tone's two filters for this note. NaN: not running.
+    low: [f32; 2],
+    gains: [f32; 2],
 }
 impl Voice {
     fn new(seed: u64) -> Self {
@@ -1238,11 +1253,20 @@ impl Voice {
             pan_gains: [0.24 * std::f32::consts::FRAC_1_SQRT_2; 2],
             vel_mut_key: f32::NAN,
             vel_mut_push: 1.,
+            mods: Mods::new(seed),
+            pressure: 0.,
+            link: (0., Interaction::Fm, None),
+            low: [f32::NAN; 2],
+            gains: [0.; 2],
         }
     }
     fn start(&mut self, channel: u8, note: u8, velocity: f32, age: u64, legato: bool) {
         self.restart = self.active && !legato;
         self.new_onset = !legato;
+        if !legato {
+            self.mods.start(!self.active);
+            self.pressure = 0.;
+        }
         // The pan follows the note in poly; the caller centers it in mono.
         self.pan = 0.15 + (note as f32 * 0.618034).fract() * 0.7;
         if !self.active {
@@ -1251,6 +1275,7 @@ impl Voice {
             self.place = self.pan;
             self.fade = 1.;
             self.fading = false;
+            self.low = [f32::NAN; 2];
         }
         self.note = note;
         self.channel = channel;
@@ -1623,6 +1648,117 @@ impl Voice {
         }
     }
 }
+impl Voice {
+    /// Go on with the sources by `dt` seconds.
+    fn move_sources(
+        &mut self,
+        m: &Modulation,
+        clock: &Clock,
+        dt: f32,
+        wheels: &[Glider; 16],
+        pressures: &[f32; 16],
+    ) {
+        let channel = self.channel as usize;
+        let key = ((self.frequency / 261.6256).log2() / 4.).clamp(-1., 1.);
+        let played = [
+            self.velocity,
+            wheels[channel].value,
+            key,
+            self.pressure.max(pressures[channel]),
+        ];
+        let held = self.held || self.sustained;
+        self.mods.advance(m, clock, dt, held, played);
+    }
+    /// `render_block` with the routes of `m`, for a few samples in which they stand still.
+    /// The note goes to `buses[0]`, and to `buses[1]` through Tone filters of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn render_modulated(
+        &mut self,
+        sr: f32,
+        len: usize,
+        s: &Settings,
+        m: &Modulation,
+        pitch: f32,
+        wheel: f32,
+        release_mul: f32,
+        [shared, own_tone]: [bool; 2],
+        middle: Option<[f32; 2]>,
+        buses: &mut [[[f32; BLOCK * OVERSAMPLING]; 2]; 2],
+    ) {
+        let mut s = *s;
+        let level = self.mods.apply(m, &mut s);
+        if self.link.0 != s.interact.amount || self.link.1 != s.interact.mode {
+            self.link = (
+                s.interact.amount,
+                s.interact.mode,
+                Link::new(&s.interact, sr),
+            );
+        }
+        let link = self.link.2;
+        let second_base = link.map(|_| {
+            let mut second = s;
+            s.interact.second.apply(&mut second);
+            second
+        });
+        let slide = 1. / (DECLICK * sr);
+        self.place += (self.pan - self.place) * (1. - (1. - slide).powi(len as i32));
+        if (self.pan - self.place).abs() < 1e-6 {
+            self.place = self.pan;
+        }
+        let to = middle
+            .unwrap_or_else(|| self.pan_gains_for(s.width))
+            .map(|gain| gain * level);
+        let from = if self.new_onset && !self.restart {
+            to
+        } else {
+            self.gains
+        };
+        self.gains = to;
+        // The note alone, in the left half.
+        let mut own = [[0f32; BLOCK * OVERSAMPLING]; 2];
+        self.render_block(
+            sr,
+            len,
+            &s,
+            second_base.as_ref(),
+            pitch,
+            wheel,
+            release_mul,
+            slide,
+            link.as_ref(),
+            Some([1., 0.]),
+            &mut own,
+        );
+        let total = len * OVERSAMPLING;
+        let own = &mut own[0][..total];
+        let add = |bus: &mut [[f32; BLOCK * OVERSAMPLING]; 2], own: &[f32]| {
+            for (c, bus) in bus.iter_mut().enumerate() {
+                let step = (to[c] - from[c]) / total as f32;
+                for (k, (bus, x)) in bus.iter_mut().zip(own).enumerate() {
+                    *bus += x * (from[c] + step * (k + 1) as f32);
+                }
+            }
+        };
+        if shared {
+            add(&mut buses[0], own);
+        }
+        if own_tone {
+            let coefficient =
+                1. - (-TAU * s.tone.clamp(80., sr * 0.45) / (sr * OVERSAMPLING as f32)).exp();
+            if self.low[0].is_nan() {
+                self.low = [own[0]; 2];
+            }
+            for x in own.iter_mut() {
+                self.low[0] += coefficient * (*x - self.low[0]);
+                self.low[1] += coefficient * (self.low[0] - self.low[1]);
+                *x = self.low[1];
+            }
+            add(&mut buses[1], own);
+        } else {
+            self.low = [f32::NAN; 2];
+        }
+    }
+}
 #[derive(Clone, Copy, Default)]
 struct HeldNote {
     age: u64,
@@ -1689,6 +1825,7 @@ pub struct Engine {
     sustain: [bool; 16],
     bends: [Bend; 16],
     wheels: [Glider; 16],
+    pressures: [f32; 16],
     decimator: Decimator,
     lowpass: [f32; 2],
     lowpass2: [f32; 2],
@@ -1708,6 +1845,15 @@ pub struct Engine {
     drone_on: bool,
     /// Resets so far, the seed of the random shapes.
     resets: u64,
+    /// The newest note's sources, which go on when it is over; and slower, for the effects.
+    lead: Mods,
+    shared: [f32; SOURCES],
+    /// For how many samples every note has had its own Tone filters (0: they share Tone), and
+    /// what these notes go through instead.
+    split: u32,
+    own_decimator: Decimator,
+    own_dc: ([f32; 2], [f32; 2]),
+    modulated: bool,
     pub peak: f32,
 }
 impl Engine {
@@ -1724,6 +1870,7 @@ impl Engine {
             sustain: [false; 16],
             bends: [Bend::default(); 16],
             wheels: [Glider::default(); 16],
+            pressures: [0.; 16],
             decimator: Decimator::new(),
             lowpass: [0.; 2],
             lowpass2: [0.; 2],
@@ -1742,6 +1889,12 @@ impl Engine {
             idle_samples: 0,
             drone_on: false,
             resets: 0,
+            lead: Mods::new(3),
+            shared: [0.; SOURCES],
+            split: 0,
+            own_decimator: Decimator::new(),
+            own_dc: ([0.; 2], [0.; 2]),
+            modulated: false,
             peak: 0.,
         }
     }
@@ -1764,6 +1917,10 @@ impl Engine {
         self.sustain.fill(false);
         self.bends.fill(Bend::default());
         self.wheels.fill(Glider::default());
+        self.pressures.fill(0.);
+        self.lead = Mods::new(3);
+        self.shared.fill(0.);
+        self.split = 0;
         self.decimator.clear();
         self.lowpass.fill(0.);
         self.lowpass2.fill(0.);
@@ -2024,6 +2181,22 @@ impl Engine {
             self.bends[channel as usize].position = normalized.clamp(0., 1.) * 2. - 1.;
         }
     }
+    /// Aftertouch of a channel, or of one note of it.
+    pub fn pressure(&mut self, channel: u8, note: Option<u8>, value: f32) {
+        if channel >= 16 {
+            return;
+        }
+        let value = value.clamp(0., 1.);
+        let Some(note) = note else {
+            self.pressures[channel as usize] = value;
+            return;
+        };
+        for v in &mut self.voices {
+            if v.active && v.note == note && v.channel == channel {
+                v.pressure = value;
+            }
+        }
+    }
     pub fn drone(&mut self, on: bool, note: u8) {
         self.drone_tuned(on, 0, note, Some(equal_tempered(note)));
     }
@@ -2192,24 +2365,243 @@ impl Engine {
                 }
             }
             self.decimator.process_block(&bus, len, chunk);
-            let dc_coeff = self.dc_coeff;
-            let tone_coeff = self.tone_coeff;
-            let gain = s.gain;
-            let mut peak = self.peak;
-            for frame in chunk.iter_mut() {
-                for (c, out) in frame.iter_mut().enumerate() {
-                    let x = *out;
-                    let dc = x - self.dc_x[c] + dc_coeff * self.dc_y[c];
-                    self.dc_x[c] = x;
-                    self.dc_y[c] = dc;
-                    self.lowpass[c] += tone_coeff * (dc - self.lowpass[c]);
-                    self.lowpass2[c] += tone_coeff * (self.lowpass[c] - self.lowpass2[c]);
-                    *out = fast_tanh(self.lowpass2[c] * gain);
-                }
-                peak = (peak * 0.9995).max(frame[0].abs().max(frame[1].abs()));
-            }
-            self.peak = peak;
+            self.modulated = false;
+            self.split = 0;
+            self.finish(chunk, s.gain);
         }
+    }
+    /// DC blocker, Tone, Output and the soft limit.
+    #[inline]
+    fn finish(&mut self, chunk: &mut [[f32; 2]], gain: f32) {
+        self.block_dc_and_tone(chunk);
+        self.limit(chunk, gain);
+    }
+    #[inline]
+    fn block_dc_and_tone(&mut self, chunk: &mut [[f32; 2]]) {
+        let (dc_coeff, tone_coeff) = (self.dc_coeff, self.tone_coeff);
+        for frame in chunk.iter_mut() {
+            for (c, out) in frame.iter_mut().enumerate() {
+                let x = *out;
+                let dc = x - self.dc_x[c] + dc_coeff * self.dc_y[c];
+                self.dc_x[c] = x;
+                self.dc_y[c] = dc;
+                self.lowpass[c] += tone_coeff * (dc - self.lowpass[c]);
+                self.lowpass2[c] += tone_coeff * (self.lowpass[c] - self.lowpass2[c]);
+                *out = self.lowpass2[c];
+            }
+        }
+    }
+    #[inline]
+    fn limit(&mut self, chunk: &mut [[f32; 2]], gain: f32) {
+        let mut peak = self.peak;
+        for frame in chunk.iter_mut() {
+            *frame = frame.map(|x| fast_tanh(x * gain));
+            peak = (peak * 0.9995).max(frame[0].abs().max(frame[1].abs()));
+        }
+        self.peak = peak;
+    }
+    /// From the shared Tone (already in `chunk`) to the notes' own, in `own`: these first run
+    /// along unheard until they have settled, then the one fades into the other.
+    fn cross_to_own_tone(&mut self, chunk: &mut [[f32; 2]], own: &[[f32; 2]]) {
+        let (settled, fade) = self.split_times();
+        let (dc_x, dc_y) = &mut self.own_dc;
+        for (out, own) in chunk.iter_mut().zip(own) {
+            self.split = self.split.saturating_add(1);
+            if self.split <= settled {
+                (*dc_x, *dc_y) = (*own, *out);
+                continue;
+            }
+            let blend = ((self.split - settled) as f32 / fade as f32).min(1.);
+            for c in 0..2 {
+                let dc = own[c] - dc_x[c] + self.dc_coeff * dc_y[c];
+                dc_x[c] = own[c];
+                dc_y[c] = dc;
+                out[c] = if blend < 1. {
+                    out[c] + (dc - out[c]) * blend
+                } else {
+                    dc
+                };
+                if blend >= 1. {
+                    // Where the shared Tone goes on when it is needed again.
+                    self.dc_x[c] = 0.;
+                    self.dc_y[c] = dc;
+                    self.lowpass[c] = dc;
+                    self.lowpass2[c] = dc;
+                }
+            }
+        }
+    }
+    /// In samples: until the notes' own filters have settled, and how long the fade is.
+    fn split_times(&self) -> (u32, u32) {
+        (
+            (0.015 * self.sample_rate) as u32,
+            (0.015 * self.sample_rate) as u32,
+        )
+    }
+    fn any_active(&self) -> bool {
+        self.active_voices() > 0 || self.ghosts.iter().any(|v| v.active)
+    }
+    /// Whether `render_modulated` has something to finish, also without routes.
+    pub fn modulating(&self) -> bool {
+        self.split > 0 && self.any_active()
+    }
+    /// `render_block` with modulation: the routes move every `STEP` samples.
+    pub fn render_modulated(
+        &mut self,
+        s: &Settings,
+        m: &Modulation,
+        clock: &Clock,
+        out: &mut [[f32; 2]],
+    ) {
+        const STEP: usize = 8;
+        let sr = self.sample_rate;
+        let slide = 1. / (DECLICK * sr);
+        let mut clock = *clock;
+        if !self.modulated {
+            self.modulated = true;
+            // The levels go on from where `render_block` had them.
+            for v in self.voices.iter_mut().chain(&mut self.ghosts) {
+                v.gains = v.pan_gains_for(s.width);
+            }
+            self.drone.gains = [0.24 * 0.707; 2];
+        }
+        for chunk in out.chunks_mut(STEP) {
+            let len = chunk.len();
+            let near = 1. - (1. - slide).powi(len as i32);
+            for wheel in &mut self.wheels {
+                wheel.advance(near);
+            }
+            for bend in &mut self.bends {
+                bend.advance(s.bend_range, near);
+            }
+            self.move_sources(m, &clock, len);
+            if let Some(beat) = &mut clock.beat {
+                *beat += len as f64 / sr as f64 * clock.tempo as f64 / 60.;
+            }
+            let any_active = self.any_active();
+            if !any_active {
+                if self.idle_samples > 256
+                    && self.lowpass2[0].abs().max(self.lowpass2[1].abs()) < 1e-10
+                    && self.dc_y[0].abs().max(self.dc_y[1].abs()) < 1e-10
+                {
+                    self.peak *= 0.9995f32.powi(len as i32);
+                    chunk.fill([0., 0.]);
+                    continue;
+                }
+                self.idle_samples = self.idle_samples.saturating_add(len as u32);
+            } else {
+                self.idle_samples = 0;
+            }
+            // Going back would click, so it waits for a silence.
+            let split = m.moves(Target::Tone) || (self.split > 0 && any_active);
+            if split && self.split == 0 {
+                self.own_decimator.clear();
+            } else if !split {
+                self.split = 0;
+            }
+            let (settled, fade) = self.split_times();
+            let shared = !split || self.split < settled + fade;
+            let tones = [shared, split];
+            self.update_cached(s);
+            let (pitch, release_mul) = (self.pitch_ratio, self.release_mul);
+            let mut buses = [[[0f32; BLOCK * OVERSAMPLING]; 2]; 2];
+            for v in self.voices.iter_mut().chain(&mut self.ghosts) {
+                if !v.active {
+                    continue;
+                }
+                let channel = v.channel as usize;
+                v.render_modulated(
+                    sr,
+                    len,
+                    s,
+                    m,
+                    pitch * self.bends[channel].ratio,
+                    self.wheels[channel].value,
+                    release_mul,
+                    tones,
+                    None,
+                    &mut buses,
+                );
+            }
+            if self.drone.active {
+                let steady = Settings {
+                    velocity_squeeze: 0.,
+                    ..*s
+                };
+                self.drone.render_modulated(
+                    sr,
+                    len,
+                    &steady,
+                    m,
+                    pitch,
+                    self.wheels[self.drone.channel as usize].value,
+                    release_mul,
+                    tones,
+                    Some([0.24 * 0.707; 2]),
+                    &mut buses,
+                );
+            }
+            // Both always run, so either has the last samples when it is heard again.
+            self.decimator.process_block(&buses[0], len, chunk);
+            if shared {
+                self.block_dc_and_tone(chunk);
+            }
+            if split {
+                let mut own = [[0f32; 2]; STEP];
+                self.own_decimator
+                    .process_block(&buses[1], len, &mut own[..len]);
+                self.cross_to_own_tone(chunk, &own[..len]);
+            }
+            self.limit(chunk, s.gain);
+        }
+    }
+    /// The sources of every sounding note go on by `len` samples. Call it beside `render_block`
+    /// while nothing is routed, so they are where they should be when something is.
+    pub fn move_sources(&mut self, m: &Modulation, clock: &Clock, len: usize) {
+        let dt = len as f32 / self.sample_rate;
+        let mut newest: Option<&Voice> = None;
+        for v in self.voices.iter_mut().chain([&mut self.drone]) {
+            if v.active {
+                v.move_sources(m, clock, dt, &self.wheels, &self.pressures);
+                if newest.is_none_or(|n| v.age > n.age) {
+                    newest = Some(v);
+                }
+            }
+        }
+        for v in &mut self.ghosts {
+            if v.active {
+                v.move_sources(m, clock, dt, &self.wheels, &self.pressures);
+            }
+        }
+        match newest {
+            Some(v) => self.lead.clone_from(&v.mods),
+            None => {
+                let [_, _, _, velocity, _, key, _] = self.lead.now;
+                let played = [velocity, self.wheels[0].value, key, self.pressures[0]];
+                self.lead.advance(m, clock, dt, false, played);
+            }
+        }
+        // A new note takes the effects along in about 10 ms.
+        let near = dt / (dt + 0.01);
+        for (now, next) in self.shared.iter_mut().zip(self.lead.now) {
+            *now += (next - *now) * near;
+        }
+    }
+    /// How far the newest note moves one of `Target::SHARED`.
+    pub fn shared(&self, m: &Modulation, target: Target) -> f32 {
+        m.sum(target, &self.shared)
+    }
+    /// The newest note's sources, for a picture.
+    pub fn display_sources(&self) -> SourcePicture {
+        self.lead.picture()
+    }
+    /// Note, velocity and whether it is held, of every sounding voice and the drone.
+    pub fn display_notes(&self) -> impl Iterator<Item = (u8, f32, bool)> + '_ {
+        self.voices
+            .iter()
+            .chain([&self.drone])
+            .filter(|v| v.active)
+            .map(|v| (v.note, v.velocity, v.held || v.sustained))
     }
     #[inline]
     pub fn sample(&mut self, s: &Settings) -> [f32; 2] {

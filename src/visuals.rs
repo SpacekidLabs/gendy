@@ -3,10 +3,10 @@ use crate::{
     editor::{Page, BG, GRID, INK, MINT, PANEL},
     sound::set,
 };
-use gendy_dsp::{Engine, Oscillator, MAX_POINTS};
+use gendy_dsp::{Engine, Oscillator, SourcePicture, MAX_POINTS, SOURCES};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::*;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// One oscillator's breakpoints, as the audio thread last left them.
 pub struct Wave {
@@ -148,6 +148,57 @@ impl Sweep {
     pub fn load(&self) -> (f32, [f32; Self::STAGES]) {
         let drift = std::array::from_fn(|i| self.drift[i].load(Ordering::Relaxed));
         (self.position.load(Ordering::Relaxed), drift)
+    }
+}
+/// The MOD page's sources, as the audio thread last left them: the newest note's.
+#[derive(Default)]
+pub struct Sources {
+    now: [AtomicF32; SOURCES],
+    /// The bits of an f64.
+    cycles: AtomicU64,
+    seed: AtomicU32,
+    stage: AtomicU32,
+    stage_time: AtomicF32,
+    /// Note, and velocity (0: no note here; below 0: let go).
+    notes: [(AtomicU32, AtomicF32); Self::NOTES],
+}
+impl Sources {
+    /// Eight voices and the drone.
+    const NOTES: usize = 9;
+    pub fn store(&self, engine: &Engine) {
+        let s = engine.display_sources();
+        for (to, from) in self.now.iter().zip(s.now) {
+            to.store(from, Ordering::Relaxed);
+        }
+        self.cycles.store(s.cycles.to_bits(), Ordering::Relaxed);
+        self.seed.store(s.seed, Ordering::Relaxed);
+        self.stage.store(s.stage, Ordering::Relaxed);
+        self.stage_time.store(s.stage_time, Ordering::Relaxed);
+        let notes = engine
+            .display_notes()
+            .chain(std::iter::repeat((0, 0., true)));
+        for (to, (note, velocity, held)) in self.notes.iter().zip(notes) {
+            to.0.store(note as u32, Ordering::Relaxed);
+            let velocity = if held { velocity } else { -velocity };
+            to.1.store(velocity, Ordering::Relaxed);
+        }
+    }
+    pub fn load(&self) -> SourcePicture {
+        SourcePicture {
+            now: std::array::from_fn(|i| self.now[i].load(Ordering::Relaxed)),
+            cycles: f64::from_bits(self.cycles.load(Ordering::Relaxed)),
+            seed: self.seed.load(Ordering::Relaxed),
+            stage: self.stage.load(Ordering::Relaxed),
+            stage_time: self.stage_time.load(Ordering::Relaxed),
+        }
+    }
+    /// Note, velocity and whether it is held, of every sounding note.
+    pub fn notes(&self) -> impl Iterator<Item = (u32, f32, bool)> + '_ {
+        self.notes
+            .iter()
+            .map(|(n, v)| (n.load(Ordering::Relaxed), v.load(Ordering::Relaxed)))
+            .filter(|(_, v)| *v != 0.)
+            .map(|(n, v)| (n, v.abs(), v > 0.))
     }
 }
 pub(crate) const ENVELOPE_FILL: Color32 = Color32::from_rgb(253, 218, 200);

@@ -50,6 +50,10 @@ fn of<P: Param>(p: &P, plain: P::Plain) -> Value {
         choices: None,
     }
 }
+/// A parameter at its default.
+fn initial<P: Param>(p: &P) -> Value {
+    of(p, p.default_plain_value())
+}
 fn choice<E: Enum + PartialEq + 'static>(p: &EnumParam<E>, plain: E) -> Value {
     Value {
         choices: E::ids(),
@@ -108,6 +112,26 @@ impl GendyParams {
                 values.push(of(f.knob(j), spec.knobs[j].def));
             }
             values.push(of(&f.mix, spec.mix));
+        }
+        // The factory sounds have no routes.
+        let m = &self.modulation;
+        values.extend([
+            choice(&m.lfo_shape, m.lfo_shape.default_plain_value()),
+            initial(&m.lfo_phase),
+            initial(&m.lfo_fade),
+            initial(&m.attack),
+            initial(&m.decay),
+            initial(&m.sustain),
+            initial(&m.release),
+            initial(&m.walk_smoothness),
+            initial(&m.walk_range),
+            choice(&m.walk_barriers, m.walk_barriers.default_plain_value()),
+        ]);
+        for pace in [&m.lfo_pace, &m.walk_pace] {
+            values.extend([initial(&pace.hz), initial(&pace.note), initial(&pace.sync)]);
+        }
+        for route in &m.routes {
+            values.extend(route.all().map(initial));
         }
         values
     }

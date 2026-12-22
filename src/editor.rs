@@ -1,6 +1,6 @@
 use crate::update_check::{BannerStyle, UpdateCheck};
 use crate::{
-    browser::Browser, detail, fx_page, play, sound::set as change, GendyParams, Limits,
+    browser::Browser, detail, fx_page, mod_page, play, sound::set as change, GendyParams, Limits,
     Probability, Shared,
 };
 use nih_plug::prelude::*;
@@ -251,17 +251,14 @@ pub(crate) fn status(ui: &Ui, right: Pos2, label: &str, on: bool) {
     }
     ui.painter().circle_stroke(at, 3.6, Stroke::new(1.2, INK));
 }
-pub(crate) fn knob<P: Param>(
-    ui: &mut Ui,
+/// Dragging and scrolling a control whose middle is `center`.
+pub(crate) fn drag_value<P: Param>(
+    ui: &Ui,
     setter: &ParamSetter,
     p: &P,
+    response: &Response,
     center: Pos2,
-    label: &str,
-    color: Color32,
-    hint: &str,
 ) {
-    let rect = Rect::from_center_size(center + vec2(0., 12.), vec2(100., 110.));
-    let response = ui.interact(rect, ui.id().with(p.name()), Sense::click_and_drag());
     let drag_id = response.id.with("drag-state");
     if response.drag_started() {
         setter.begin_set_parameter(p);
@@ -307,6 +304,19 @@ pub(crate) fn knob<P: Param>(
             setter.end_set_parameter(p);
         }
     }
+}
+pub(crate) fn knob<P: Param>(
+    ui: &mut Ui,
+    setter: &ParamSetter,
+    p: &P,
+    center: Pos2,
+    label: &str,
+    color: Color32,
+    hint: &str,
+) {
+    let rect = Rect::from_center_size(center + vec2(0., 12.), vec2(100., 110.));
+    let response = ui.interact(rect, ui.id().with(p.name()), Sense::click_and_drag());
+    drag_value(ui, setter, p, &response, center);
     if response.double_clicked() {
         change(setter, p, p.default_plain_value());
     }
@@ -488,6 +498,7 @@ pub enum Tab {
     #[default]
     Play,
     Detail,
+    Mod,
     Fx,
 }
 
@@ -496,6 +507,7 @@ pub struct EditorView {
     pub tab: Tab,
     pub resetting: bool,
     browser: Browser,
+    modulation: mod_page::State,
     fx: fx_page::State,
 }
 impl EditorView {
@@ -557,25 +569,25 @@ impl EditorView {
     }
     fn toolbar(&mut self, ui: &mut Ui, page: &Page) {
         let (g, p, setter) = (page.grid, page.p, page.setter);
-        // Joined PLAY | DETAIL | FX tab bar (NAPKIN "GENDY · FX tab" round 1 pick T2).
-        let tabs = [Tab::Play, Tab::Detail, Tab::Fx];
+        // Joined PLAY | DETAIL | MOD | FX tab bar (NAPKIN "GENDY · FX tab" round 1 pick T2).
+        let tabs = [Tab::Play, Tab::Detail, Tab::Mod, Tab::Fx];
         let now = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
-        let bar = g.rect(20., 80., 266., 32.);
-        if let Some(i) = segments(ui, bar, &["PLAY", "DETAIL", "FX"], now) {
+        let bar = g.rect(20., 80., 332., 32.);
+        if let Some(i) = segments(ui, bar, &["PLAY", "DETAIL", "MOD", "FX"], now) {
             if self.tab != tabs[i] {
                 self.fx.close();
             }
             self.tab = tabs[i];
         }
 
-        dotted_divider(ui, g.at(298., 0.).x, g.at(0., 80.).y, g.at(0., 112.).y);
-        let voices = g.rect(312., 80., 164., 32.);
+        dotted_divider(ui, g.at(364., 0.).x, g.at(0., 80.).y, g.at(0., 112.).y);
+        let voices = g.rect(378., 80., 164., 32.);
         if let Some(i) = segments(ui, voices, &["POLY / 8", "MONO"], p.mono.value() as usize) {
             change(setter, &p.mono, i == 1);
         }
         page.switch(
             ui,
-            g.rect(486., 80., 84., 32.),
+            g.rect(552., 80., 84., 32.),
             &p.mts_esp,
             "MTS-ESP",
             PANEL,
@@ -589,10 +601,10 @@ impl EditorView {
             _ => "12-TET",
         };
         ui.painter()
-            .circle_filled(g.at(584., 96.), 4., if connected { MINT } else { PANEL });
+            .circle_filled(g.at(650., 96.), 4., if connected { MINT } else { PANEL });
         ui.painter()
-            .circle_stroke(g.at(584., 96.), 4., Stroke::new(1.2, INK));
-        mono(ui, g.at(594., 90.), status, 10., INK);
+            .circle_stroke(g.at(650., 96.), 4., Stroke::new(1.2, INK));
+        mono(ui, g.at(660., 90.), status, 10., INK);
         let drone = p.drone.value();
         let label = if drone {
             format!("DRONE  {}", note_name(p.drone_pitch.get().1 as i32))
@@ -764,6 +776,7 @@ impl EditorView {
                 match self.tab {
                     Tab::Play => play::show(ui, &page, &mut self.resetting),
                     Tab::Detail => detail::show(ui, &page),
+                    Tab::Mod => mod_page::show(ui, &page, &mut self.modulation),
                     Tab::Fx => fx_page::show(ui, &page, &mut self.fx),
                 }
                 footer(ui, &page);

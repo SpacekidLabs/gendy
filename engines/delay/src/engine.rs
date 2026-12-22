@@ -562,6 +562,9 @@ pub struct Engine {
     soft: Calibration,
     lopsided: Calibration,
     dc_r: f32,
+    /// Mix as it is heard: it slides to where it is set, which is only every 32 samples.
+    mix: f32,
+    mix_a: f32,
 }
 
 impl Engine {
@@ -583,6 +586,8 @@ impl Engine {
             soft,
             lopsided,
             dc_r: 1. - TAU * 10. / sr,
+            mix: f32::NAN,
+            mix_a: coef(sr, 0.0015),
         }
     }
 
@@ -597,6 +602,7 @@ impl Engine {
             c.clear();
             c.d = 0.;
         }
+        self.mix = f32::NAN;
     }
 
     /// Filter settings: call every few dozen samples (cheap enough, not every sample).
@@ -874,7 +880,13 @@ impl Engine {
             }
         }
 
-        let mix = c.mix.clamp(0., 1.);
+        let to = c.mix.clamp(0., 1.);
+        self.mix = if self.mix.is_nan() {
+            to
+        } else {
+            self.mix + (to - self.mix) * self.mix_a
+        };
+        let mix = self.mix;
         let mut out = [0f32; 2];
         for i in 0..n {
             out[i] = x[i] * (1. - mix) + wet[i] * mix * self.fade;

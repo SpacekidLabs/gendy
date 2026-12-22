@@ -17,10 +17,11 @@ const SMOOTHNESS: &str = "How much a point keeps moving the way it went. At 0% e
 const RANGE: &str =
     "How far a point may go from where its starting shape put it. At 100% it may go anywhere.";
 const TWO: &str = "Oscillator 2 evolves on its own. It sounds when Interact is above 0%.";
-const WHEEL: &str = "How far the mod wheel takes amplitude and time drift towards their maximum.";
-const VELOCITY: &str =
+pub(crate) const WHEEL: &str =
+    "How far the mod wheel takes amplitude and time drift towards their maximum.";
+pub(crate) const VELOCITY: &str =
     "Harder notes walk further, soft ones less. At 0%, velocity only sets the level.";
-const SQUEEZE: &str = "Softer notes are squeezed into a narrower band: another tone at about the same level. Full velocity never is.";
+pub(crate) const SQUEEZE: &str = "Softer notes are squeezed into a narrower band: another tone at about the same level. Full velocity never is.";
 const BEND: &str = "Pitch bend range in semitones, up and down.";
 
 /// Both walks: oscillator 1's and oscillator 2's, each in its colour.

@@ -43,6 +43,9 @@ pub struct Engine {
     duck_env: f32,
     duck_att: f32,
     duck_rel: f32,
+    /// Mix as it is heard: it slides to where it is set, which is only every 32 samples.
+    mix: f32,
+    mix_a: f32,
 }
 
 impl Engine {
@@ -68,6 +71,8 @@ impl Engine {
             duck_env: 0.,
             duck_att: crate::dsp::coef(sample_rate, 0.008),
             duck_rel: crate::dsp::coef(sample_rate, 0.35),
+            mix: f32::NAN,
+            mix_a: crate::dsp::coef(sample_rate, 0.0015),
         }
     }
 
@@ -83,6 +88,16 @@ impl Engine {
         }
         self.duck_env = 0.;
         self.old = None;
+        self.mix = f32::NAN;
+    }
+    #[inline]
+    fn next_mix(&mut self, to: f32) -> f32 {
+        self.mix = if self.mix.is_nan() {
+            to
+        } else {
+            self.mix + (to - self.mix) * self.mix_a
+        };
+        self.mix
     }
 
     /// Call every 32 samples or so (not per sample: it works out gains with `powf`).
@@ -152,9 +167,10 @@ impl Engine {
         // Drive (off at 0: then only the clean tail's 16-sample latency).
         wet = self.diode.process(wet, &c.diode);
         let dry = if channels > 1 { x } else { [x[0], x[0]] };
+        let mix = self.next_mix(c.mix);
         let out = [
-            dry[0] * (1. - c.mix) + wet[0] * c.mix,
-            dry[1] * (1. - c.mix) + wet[1] * c.mix,
+            dry[0] * (1. - mix) + wet[0] * mix,
+            dry[1] * (1. - mix) + wet[1] * mix,
         ];
         if channels > 1 {
             out
@@ -167,8 +183,6 @@ impl Engine {
     /// line-major FDN / Early / Allpass streaming.
     pub fn process_block(&mut self, buf: &mut [[f32; 2]], c: &Controls) {
         let p = c.s.polish;
-        let mix = c.mix;
-        let one_minus_mix = 1. - mix;
         let drive = c.s.drive;
         let pre_len = self.pre_len;
         for chunk in buf.chunks_mut(BLK) {
@@ -229,6 +243,8 @@ impl Engine {
             }
             for t in 0..len {
                 let w = self.diode.process(wet[t], &c.diode);
+                let mix = self.next_mix(c.mix);
+                let one_minus_mix = 1. - mix;
                 chunk[t] = [
                     chunk[t][0] * one_minus_mix + w[0] * mix,
                     chunk[t][1] * one_minus_mix + w[1] * mix,

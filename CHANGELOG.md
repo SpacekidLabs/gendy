@@ -2,7 +2,14 @@
 
 ## 1.2.2 (unreleased)
 
-A new Detail page, live pictures on Play and FX, and small tidying of the window. The sound is the same.
+A MOD page, a new Detail page, live pictures on Play and FX, and small tidying of the window. Sounds without modulation are the same.
+
+- **MOD (new page):** what moves what, as a grid of dots.
+  - **Seven sources:** LFO, envelope, a slow random walk, velocity, mod wheel, key and pressure (channel and poly). Every note has its own LFO, envelope and walk.
+  - **Fourteen targets:** Time, Amplitude, Points, Roundness, Evolution, Smoothness, Range, Interact, Tone, Width, Output, and the phaser's Centre and Mix of the delay and the reverb (these three follow the newest note).
+  - Click a place to add 50%, drag or scroll it for any amount (below 0 turns it round), double-click to remove it.
+  - The LFO and the walk follow the song's tempo and place, or run free in Hz.
+  - Routes are saved with sounds, sessions and presets, and every amount can be automated. The factory sounds have none and RANDOM clears them.
 
 - **Play:** the value rings on the WAVE knobs show (they were green on green). The mutation field names its axes and shows Time and Amplitude in %. A lamp in INTERACT's title row says whether oscillator 2 is on. Thin dotted lines group the SOUND knobs.
   - **INTERACT:** oscillator 2's live wave, grey while it's off.
@@ -15,6 +22,7 @@ A new Detail page, live pictures on Play and FX, and small tidying of the window
   - **PLAYING:** what soft and hard notes, the mod wheel and the bend wheel do.
   - **REPEATABILITY:** whether notes repeat the same walk or go on, and how fast at each pitch.
 - **FX:** every effect has a picture that follows its knobs and its mode. The phaser's notches move with its sweep. ON/OFF is at the top of each strip. Feedback and Pre-delay are written in full.
+- **Delay and reverb:** Mix slides without steps while it moves.
 - **Footer:** the voice dots and the level meter no longer look lit when nothing plays.
 
 ## 1.2.1 (2026-12-22)

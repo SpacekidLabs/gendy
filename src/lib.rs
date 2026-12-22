@@ -1,4 +1,4 @@
-use gendy_dsp::{Barrier, Distribution, Engine, Settings, Shape, Walk};
+use gendy_dsp::{Barrier, Distribution, Engine, Settings, Shape, Target, Walk};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::{
@@ -14,6 +14,8 @@ pub mod fx;
 mod fx_page;
 mod fx_pictures;
 mod interact;
+mod mod_page;
+mod modulation;
 mod play;
 mod presets;
 mod sound;
@@ -370,6 +372,9 @@ pub struct GendyParams {
     /// marks the project dirty and saves it.
     #[id = "edits"]
     pub edits: IntParam,
+    // Last, so hosts that go by place find the others where they were.
+    #[nested(group = "MOD")]
+    pub modulation: modulation::ModParams,
 }
 fn percent(name: &str, default: f32) -> FloatParam {
     FloatParam::new(name, default, FloatRange::Linear { min: 0., max: 1. })
@@ -467,6 +472,7 @@ impl Default for GendyParams {
             retrigger: BoolParam::new("Restart shape on each note", false),
             even: BoolParam::new("Even evolution across pitch", false),
             interact: interact::InteractParams::default(),
+            modulation: modulation::ModParams::default(),
             fx: std::array::from_fn(FxParams::new),
             fx_order: Arc::new(RwLock::new(default_fx_order())),
             edits: IntParam::new(
@@ -592,6 +598,7 @@ pub struct Shared {
     pub wave_two: visuals::Wave,
     pub stage: visuals::Stage,
     pub sweep: visuals::Sweep,
+    pub sources: visuals::Sources,
     pub voices: AtomicU32,
     pub peak: AtomicF32,
     pub panic: AtomicBool,
@@ -606,6 +613,7 @@ impl Default for Shared {
             wave_two: Default::default(),
             stage: Default::default(),
             sweep: Default::default(),
+            sources: Default::default(),
             voices: AtomicU32::new(0),
             peak: AtomicF32::new(0.),
             panic: AtomicBool::new(false),
@@ -771,12 +779,18 @@ impl Plugin for Gendy {
         let channels = buffer.as_slice();
         let mut event = context.next_event();
         let mut dry_buf = [[0f32; 2]; FX_BLOCK];
+        let mut modulation = gendy_dsp::Modulation::default();
         let mut index = 0usize;
         while index < len {
             if index.is_multiple_of(FX_BLOCK) {
                 let steps = (len - index).min(FX_BLOCK) as u32;
                 clock.beat = start.map(|b| b + index as f64 * per_beat);
-                let s = self.fx_settings(steps);
+                let mut s = self.fx_settings(steps);
+                modulation = self.params.modulation.dsp(steps);
+                for (target, effect) in Target::SHARED.into_iter().zip(modulation::TARGET_FX) {
+                    let by = self.engine.shared(&modulation, target);
+                    modulation::move_fx(effect, by, &mut s[effect]);
+                }
                 self.chain.update(&s, &clock);
                 let latency = self.chain.latency();
                 if latency != self.fx_latency {
@@ -818,6 +832,15 @@ impl Plugin for Gendy {
                     NoteEvent::MidiCC {
                         channel, cc, value, ..
                     } => self.engine.cc(channel, cc, value),
+                    NoteEvent::MidiChannelPressure {
+                        channel, pressure, ..
+                    } => self.engine.pressure(channel, None, pressure),
+                    NoteEvent::PolyPressure {
+                        channel,
+                        note,
+                        pressure,
+                        ..
+                    } => self.engine.pressure(channel, Some(note), pressure),
                     NoteEvent::MidiPitchBend { channel, value, .. } => {
                         self.engine.pitch_bend(channel, value)
                     }
@@ -830,7 +853,29 @@ impl Plugin for Gendy {
             let end = len.min(next_fx).min(next_event).max(index + 1);
             let chunk = end - index;
             let slice = &mut dry_buf[..chunk];
-            if self.params.is_smoothing() {
+            let place = gendy_dsp::Clock {
+                tempo: clock.tempo,
+                beat: start.map(|b| b + index as f64 * per_beat),
+            };
+            let routed = modulation.active() || self.engine.modulating();
+            if !routed {
+                self.engine.move_sources(&modulation, &place, chunk);
+            }
+            if routed {
+                // In steps as short as the engine's, so knobs stay smooth under your hand.
+                let moving = self.params.is_smoothing();
+                let mut place = place;
+                for slice in slice.chunks_mut(if moving { 8 } else { FX_BLOCK }) {
+                    let settings = self.params.settings_step(
+                        slice.len() as u32,
+                        &mut self.last_gain_db,
+                        &mut self.last_gain_lin,
+                    );
+                    self.engine
+                        .render_modulated(&settings, &modulation, &place, slice);
+                    place.beat = place.beat.map(|b| b + slice.len() as f64 * per_beat);
+                }
+            } else if self.params.is_smoothing() {
                 for frame in slice.iter_mut() {
                     let settings = self
                         .params
@@ -878,6 +923,7 @@ impl Plugin for Gendy {
             self.shared.wave_two.store(two);
             self.shared.stage.store(&self.engine);
             self.shared.sweep.store(self.chain.sweep());
+            self.shared.sources.store(&self.engine);
             self.shared
                 .voices
                 .store(self.engine.active_voices() as u32, Ordering::Relaxed);

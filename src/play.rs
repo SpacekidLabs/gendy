@@ -22,7 +22,7 @@ pub(crate) fn show(ui: &mut Ui, page: &Page, resetting: &mut bool) {
     sound(ui, page);
 }
 /// A picture of a shape, as points in a unit square.
-fn picture(shape: StartShape) -> Vec<(f32, f32)> {
+pub(crate) fn picture(shape: StartShape) -> Vec<(f32, f32)> {
     match shape {
         StartShape::Sine => (0..=16)
             .map(|i| i as f32 / 16.)
