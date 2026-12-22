@@ -1,11 +1,12 @@
 //! The FX tab (NAPKIN "GENDY · FX tab" round 1 picks: 5 tall strips, all 5 free effects on screen
-//! and bypassed by default, MULTI signature colours, drag to reorder, no numbers on the strips).
+//! and bypassed by default, MULTI signature colours, drag to reorder, no numbers on the strips;
+//! "GENDY · polish" round 2, FX 1: a picture in every strip, ON/OFF at the top).
 //! The five free SpaceKidLabs signature effects are DIODE, PHASER, CHORUS, DELAY, and REVERB.
 use crate::{
     clean_fx_order,
     editor::{colored_card, surface, Page, BG, BLUE, CORAL, GREEN, GRID, INK, MINT, MUTED, PANEL},
-    fx::{rgb, N, SPECS},
-    mark_edit,
+    fx::{rgb, Setting, N, SPECS},
+    fx_pictures, mark_edit,
     sound::set as change,
     GendyParams,
 };
@@ -55,7 +56,7 @@ fn write_order(setter: &ParamSetter, p: &GendyParams, order: [usize; N]) {
 }
 
 /// MULTI signature colour for effect `fx`.
-fn multi_fill(fx: usize) -> Color32 {
+pub(crate) fn multi_fill(fx: usize) -> Color32 {
     let [r, g, b] = rgb(SPECS[fx].colour[0]);
     Color32::from_rgb(r, g, b)
 }
@@ -73,7 +74,7 @@ fn arc_color(fx: usize, is_mix: bool) -> Color32 {
 }
 
 /// Softly desaturates/dims a colour toward the neutral card surface when a strip is bypassed.
-fn dim(c: Color32, on: bool) -> Color32 {
+pub(crate) fn dim(c: Color32, on: bool) -> Color32 {
     if on {
         c
     } else {
@@ -209,6 +210,11 @@ pub(crate) fn show(ui: &mut Ui, page: &Page, st: &mut State) {
     }
 }
 
+/// The mode selector of the strip at `strip`.
+fn mode_rect(strip: Rect) -> Rect {
+    Rect::from_min_size(strip.min + vec2(12., 158.), vec2(strip.width() - 24., 28.))
+}
+
 fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usize) {
     let spec = &SPECS[fx];
     let f = &page.p.fx[fx];
@@ -225,8 +231,8 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         );
     }
 
-    // Header: grip + effect name (no numbers), draggable to reorder.
-    let header_rect = Rect::from_min_size(r.min + vec2(4., 4.), vec2(r.width() - 8., 34.));
+    // Header: grip + effect name (no numbers), draggable to reorder, up to the ON/OFF switch.
+    let header_rect = Rect::from_min_size(r.min + vec2(4., 4.), vec2(106., 40.));
     let drag_resp = ui
         .interact(
             header_rect,
@@ -244,19 +250,34 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
     } else {
         INK.gamma_multiply(0.55)
     };
-    grip(ui, r.min + vec2(13., 21.), grip_col);
+    grip(ui, r.min + vec2(13., 24.), grip_col);
     ui.painter().text(
-        r.min + vec2(27., 21.),
+        r.min + vec2(27., 24.),
         Align2::LEFT_CENTER,
         spec.name,
         FontId::monospace(12.),
         if on { INK } else { MUTED },
     );
 
-    // Mode selector pill.
     let mode_idx = (f.mode.value().max(0) as usize).min(spec.modes.len() - 1);
+    let setting = Setting {
+        on,
+        mode: mode_idx,
+        k: std::array::from_fn(|j| f.knob(j).value()),
+        mix: f.mix.value(),
+    };
+    fx_pictures::show(
+        ui,
+        Rect::from_min_size(r.min + vec2(12., 46.), vec2(r.width() - 24., 104.)),
+        fx,
+        &setting,
+        std::array::from_fn(|j| f.knob(j).modulated_normalized_value()),
+        &page.shared.sweep,
+    );
+
+    // Mode selector pill.
     let mode_label = spec.modes[mode_idx];
-    let mode_rect = Rect::from_min_size(r.min + vec2(12., 42.), vec2(r.width() - 24., 28.));
+    let mode_rect = mode_rect(r);
     let open = st.mode_menu == Some(slot);
     let mode_resp = ui
         .interact(
@@ -309,7 +330,7 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         ui,
         page.setter,
         f.knob(0),
-        pos2(cx, r.top() + 136.),
+        pos2(cx, r.top() + 235.),
         29.,
         &knob_label(spec.knobs[0].name),
         arc_color(fx, false),
@@ -322,14 +343,14 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         ui,
         r.left() + 14.,
         r.right() - 14.,
-        r.top() + 225.,
+        r.top() + 322.,
         INK.gamma_multiply(if on { 0.4 } else { 0.25 }),
     );
 
     // 2x2 grid of medium knobs: k2, k3 on row 1; k4, Mix on row 2.
     let cols = [r.left() + 48., r.right() - 48.];
-    let row1_y = r.top() + 276.;
-    let row2_y = r.top() + 399.;
+    let row1_y = r.top() + 361.;
+    let row2_y = r.top() + 459.;
     fx_knob(
         ui,
         page.setter,
@@ -379,11 +400,8 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         vec2(70., 20.),
     );
 
-    // Bottom tactile ON / OFF switch.
-    let btn_rect = Rect::from_min_size(
-        pos2(r.left() + 14., r.bottom() - 44.),
-        vec2(r.width() - 28., 30.),
-    );
+    // ON / OFF switch at the top right.
+    let btn_rect = Rect::from_min_size(r.min + vec2(114., 11.), vec2(56., 26.));
     let resp = ui
         .interact(btn_rect, ui.id().with("fx-on").with(slot), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
@@ -401,19 +419,19 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
     } else {
         BG
     };
-    surface(ui, btn_rect, 9, fill);
+    surface(ui, btn_rect, 8, fill);
     let label = if on { "ON" } else { "OFF" };
-    let dot_at = btn_rect.center() - vec2(15., 0.);
+    let dot_at = btn_rect.center() - vec2(12., 0.);
     if on {
-        ui.painter().circle_filled(dot_at, 3.6, GREEN);
+        ui.painter().circle_filled(dot_at, 3.4, GREEN);
     }
     ui.painter()
-        .circle_stroke(dot_at, 3.6, Stroke::new(1.3, INK));
+        .circle_stroke(dot_at, 3.4, Stroke::new(1.2, INK));
     ui.painter().text(
         btn_rect.center() + vec2(6., 0.),
         Align2::CENTER_CENTER,
         label,
-        FontId::monospace(11.),
+        FontId::monospace(10.),
         INK,
     );
     if resp.clicked() {
@@ -588,7 +606,7 @@ fn mode_menu(ui: &Ui, page: &Page, st: &mut State, strip_rect: Rect, fx: usize) 
     let pad = 6.;
     let w = strip_rect.width() - 24.;
     let h = pad * 2. + row_h * spec.modes.len() as f32;
-    let anchor = Rect::from_min_size(strip_rect.min + vec2(12., 42.), vec2(w, 28.));
+    let anchor = mode_rect(strip_rect);
     let screen = ui.ctx().screen_rect();
     let x = anchor
         .left()

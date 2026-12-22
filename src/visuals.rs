@@ -3,7 +3,7 @@ use crate::{
     editor::{Page, BG, GRID, INK, MINT, PANEL},
     sound::set,
 };
-use gendy_dsp::{Oscillator, MAX_POINTS};
+use gendy_dsp::{Engine, Oscillator, MAX_POINTS};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::*;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -75,6 +75,124 @@ impl Wave {
                 .circle_stroke(point, radius, Stroke::new(line, INK));
         }
     }
+}
+/// Where the voices sit between left and right, and how loud each is.
+#[derive(Default)]
+pub struct Stage([(AtomicF32, AtomicF32); Self::SIZE]);
+impl Stage {
+    /// Eight voices and the drone.
+    const SIZE: usize = 9;
+    pub fn store(&self, engine: &Engine) {
+        let voices = engine.display_places().chain(std::iter::repeat((0.5, 0.)));
+        for (to, (place, loudness)) in self.0.iter().zip(voices) {
+            to.0.store(place, Ordering::Relaxed);
+            to.1.store(loudness, Ordering::Relaxed);
+        }
+    }
+    /// The span that Width opens for notes, and every sounding voice in it.
+    pub(crate) fn draw(&self, ui: &Ui, r: Rect, width: f32) {
+        let base = r.bottom() - 13.;
+        let x = |place: f32| r.center().x + (place - 0.5) * width * r.width();
+        // Notes sit between 0.15 and 0.85 (see `Voice::start`).
+        let span = Rect::from_x_y_ranges(x(0.15) - 1.5..=x(0.85) + 1.5, r.top()..=base);
+        ui.painter().rect_filled(span, 0, TONE_FILL);
+        ui.painter()
+            .vline(r.center().x, r.top()..=base, Stroke::new(0.7, GRID));
+        ui.painter().hline(r.x_range(), base, Stroke::new(1.4, INK));
+        for (place, loudness) in &self.0 {
+            let loudness = loudness.load(Ordering::Relaxed);
+            if loudness < 0.001 {
+                continue;
+            }
+            let x = x(place.load(Ordering::Relaxed));
+            let top = base - 7. - loudness.min(1.) * (base - r.top() - 11.);
+            ui.painter().vline(x, top..=base, Stroke::new(1.5, INK));
+            ui.painter()
+                .circle(pos2(x, top), 3.8, MINT, Stroke::new(1.5, INK));
+        }
+        for (x, align, side) in [
+            (r.left(), Align2::LEFT_CENTER, "L"),
+            (r.right(), Align2::RIGHT_CENTER, "R"),
+        ] {
+            let at = pos2(x, r.bottom() - 4.);
+            ui.painter()
+                .text(at, align, side, FontId::monospace(8.), INK);
+        }
+    }
+}
+/// The phaser's sweep, as the audio thread last left it.
+pub struct Sweep {
+    /// 0..1, 1 = highest.
+    position: AtomicF32,
+    /// How far each stage has drifted from its place, as a ratio.
+    drift: [AtomicF32; Self::STAGES],
+}
+impl Default for Sweep {
+    fn default() -> Self {
+        Self {
+            position: AtomicF32::new(0.5),
+            drift: std::array::from_fn(|_| AtomicF32::new(1.)),
+        }
+    }
+}
+impl Sweep {
+    pub const STAGES: usize = 8;
+    /// `None` while the phaser is off: the middle of the sweep.
+    pub fn store(&self, now: Option<(f32, [f32; Self::STAGES])>) {
+        let (position, drift) = now.unwrap_or((0.5, [1.; Self::STAGES]));
+        self.position.store(position, Ordering::Relaxed);
+        for (to, from) in self.drift.iter().zip(drift) {
+            to.store(from, Ordering::Relaxed);
+        }
+    }
+    pub fn load(&self) -> (f32, [f32; Self::STAGES]) {
+        let drift = std::array::from_fn(|i| self.drift[i].load(Ordering::Relaxed));
+        (self.position.load(Ordering::Relaxed), drift)
+    }
+}
+pub(crate) const ENVELOPE_FILL: Color32 = Color32::from_rgb(253, 218, 200);
+pub(crate) const TONE_FILL: Color32 = Color32::from_rgb(217, 246, 219);
+/// A flat colour from `line` to `base`, in one mesh so it has no seams.
+pub(crate) fn area(ui: &Ui, line: &[Pos2], base: f32, colour: Color32) {
+    let mut mesh = Mesh::default();
+    for p in line {
+        mesh.colored_vertex(*p, colour);
+        mesh.colored_vertex(pos2(p.x, base), colour);
+    }
+    for i in 1..line.len() as u32 {
+        let a = 2 * (i - 1);
+        mesh.add_triangle(a, a + 1, a + 2);
+        mesh.add_triangle(a + 1, a + 2, a + 3);
+    }
+    ui.painter().add(Shape::mesh(mesh));
+}
+/// A note's level: a straight rise, then a fall to -60 dB at Release, as in the engine.
+/// Attack and Release are where their knobs are, 0..1.
+pub(crate) fn envelope(ui: &Ui, r: Rect, attack: f32, release: f32) {
+    const HOLD: f32 = 0.16;
+    let top = 0.02 + attack * 0.38;
+    let fall = 0.03 + release * 0.41;
+    let mut line = vec![vec2(0., 1.), vec2(top, 0.)];
+    line.extend((0..=30).map(|i| i as f32 / 30.).map(|t| {
+        let level = (-6.907755 * t).exp();
+        vec2(top + HOLD + t * fall, 1. - level)
+    }));
+    let line: Vec<Pos2> = line.into_iter().map(|v| r.lerp_inside(v)).collect();
+    area(ui, &line, r.bottom(), ENVELOPE_FILL);
+    ui.painter().add(Shape::line(line, Stroke::new(1.8, INK)));
+}
+/// The level of each pitch through Tone's two one-pole filters, from 40 Hz to 20 kHz.
+pub(crate) fn tone(ui: &Ui, r: Rect, cutoff: f32) {
+    let line: Vec<Pos2> = (0..=60)
+        .map(|i| i as f32 / 60.)
+        .map(|x| {
+            let hz = 40. * 500f32.powf(x);
+            let db = -20. * (1. + (hz / cutoff.max(80.)).powi(2)).log10();
+            r.lerp_inside(vec2(x, (0.12 - db / 34.).min(1.)))
+        })
+        .collect();
+    area(ui, &line, r.bottom(), TONE_FILL);
+    ui.painter().add(Shape::line(line, Stroke::new(1.8, INK)));
 }
 /// Graph paper: `columns` by `rows`.
 pub(crate) fn graph_lines(ui: &Ui, graph: Rect, columns: usize, rows: usize) {

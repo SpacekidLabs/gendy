@@ -12,6 +12,7 @@ mod editor;
 #[allow(dead_code)]
 pub mod fx;
 mod fx_page;
+mod fx_pictures;
 mod interact;
 mod play;
 mod presets;
@@ -589,6 +590,8 @@ pub struct Shared {
     /// Oscillator 1's wave.
     pub wave: visuals::Wave,
     pub wave_two: visuals::Wave,
+    pub stage: visuals::Stage,
+    pub sweep: visuals::Sweep,
     pub voices: AtomicU32,
     pub peak: AtomicF32,
     pub panic: AtomicBool,
@@ -601,6 +604,8 @@ impl Default for Shared {
         Self {
             wave: Default::default(),
             wave_two: Default::default(),
+            stage: Default::default(),
+            sweep: Default::default(),
             voices: AtomicU32::new(0),
             peak: AtomicF32::new(0.),
             panic: AtomicBool::new(false),
@@ -871,6 +876,8 @@ impl Plugin for Gendy {
             let [one, two] = self.engine.display_oscillators();
             self.shared.wave.store(one);
             self.shared.wave_two.store(two);
+            self.shared.stage.store(&self.engine);
+            self.shared.sweep.store(self.chain.sweep());
             self.shared
                 .voices
                 .store(self.engine.active_voices() as u32, Ordering::Relaxed);

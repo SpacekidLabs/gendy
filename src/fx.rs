@@ -966,6 +966,23 @@ impl Chain {
             .sum()
     }
 
+    /// Where the phaser's sweep is (0..1) and how far each stage has drifted (a ratio), for a
+    /// picture; `None` while it's off.
+    pub fn sweep(&self) -> Option<(f32, [f32; 8])> {
+        let slot = &self.slots[PHASER];
+        let Engine::Phaser(e, c) = &slot.engine else {
+            return None;
+        };
+        if !slot.running {
+            return None;
+        }
+        let base = e.now.base[0];
+        let octaves = (base / c.centre).log2() / 6.;
+        let position = (octaves / c.depth.max(0.01) + 0.5).clamp(0., 1.);
+        let drift = std::array::from_fn(|i| e.now.fc[0][i] / (base * phaser::SPREAD[i]));
+        Some((position, drift))
+    }
+
     /// True while any effect is active or still fading out.
     pub fn any_running(&self) -> bool {
         self.slots.iter().any(|s| s.running)

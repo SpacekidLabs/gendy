@@ -2059,6 +2059,16 @@ impl Engine {
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count() + usize::from(self.drone.active)
     }
+    /// Where every sounding voice sits before Width (0 left, 1 right) and how loud it is (0..1),
+    /// with the drone in the middle, for a picture.
+    pub fn display_places(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+        let loudness = |v: &Voice| v.envelope * v.level * v.fade;
+        self.voices
+            .iter()
+            .filter(|v| v.active)
+            .map(move |v| (v.place, loudness(v)))
+            .chain(self.drone.active.then(move || (0.5, loudness(&self.drone))))
+    }
     /// Both oscillators of the newest voice, or of the drone, for a picture.
     pub fn display_oscillators(&self) -> [&Oscillator; 2] {
         let voice = self

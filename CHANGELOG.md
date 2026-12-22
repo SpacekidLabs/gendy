@@ -2,9 +2,11 @@
 
 ## 1.2.2 (unreleased)
 
-A new Detail page and small tidying of the window. The sound is the same.
+A new Detail page, live pictures on Play and FX, and small tidying of the window. The sound is the same.
 
 - **Play:** the value rings on the WAVE knobs show (they were green on green). The mutation field names its axes and shows Time and Amplitude in %. A lamp in INTERACT's title row says whether oscillator 2 is on. Thin dotted lines group the SOUND knobs.
+  - **INTERACT:** oscillator 2's live wave, grey while it's off.
+  - **SOUND:** pictures of the note's level (Attack, Release), of the tone curve, and of where every sounding voice sits between left and right.
 - **Pictures** are drawn with plain lines: no glow around the waves or the mutation field's dot.
 - **Top bar:** the preset box is wider and an edited sound has a dot after its name instead of a cut-off "(changed)". POLY and MONO are one switch. DRONE and FREEZE are neutral while they're off.
 - **Detail:** redrawn as four panels, each with a picture of what its knobs do, with every control it had.
@@ -12,7 +14,7 @@ A new Detail page and small tidying of the window. The sound is the same.
   - **OSCILLATOR TWO:** its live wave, grey while it's off.
   - **PLAYING:** what soft and hard notes, the mod wheel and the bend wheel do.
   - **REPEATABILITY:** whether notes repeat the same walk or go on, and how fast at each pitch.
-- **FX:** Feedback and Pre-delay are written in full.
+- **FX:** every effect has a picture that follows its knobs and its mode. The phaser's notches move with its sweep. ON/OFF is at the top of each strip. Feedback and Pre-delay are written in full.
 - **Footer:** the voice dots and the level meter no longer look lit when nothing plays.
 
 ## 1.2.1 (2026-12-22)

@@ -6,7 +6,7 @@ use crate::{
     },
     interact::Mode,
     sound::set,
-    visuals::graph_lines,
+    visuals::{self, graph_lines},
     StartShape,
 };
 use nih_plug::prelude::*;
@@ -216,12 +216,12 @@ fn mutation(ui: &mut Ui, page: &Page) {
 }
 fn wave(ui: &mut Ui, page: &Page) {
     let p = page.p;
-    colored_card(ui, page.grid.rect(20., 366., 322., 146.), MINT);
+    colored_card(ui, page.grid.rect(20., 366., 290., 146.), MINT);
     page.title(ui, 36., 376., "03 / WAVE");
     page.knob(
         ui,
         &p.points,
-        (80., 431.),
+        (71., 431.),
         "Points",
         CORAL,
         "Number of breakpoints in each waveform cycle.",
@@ -229,7 +229,7 @@ fn wave(ui: &mut Ui, page: &Page) {
     page.knob(
         ui,
         &p.curve,
-        (181., 431.),
+        (165., 431.),
         "Roundness",
         CORAL,
         "Blend straight segments into smooth curves.",
@@ -237,7 +237,7 @@ fn wave(ui: &mut Ui, page: &Page) {
     page.knob(
         ui,
         &p.rate,
-        (282., 431.),
+        (259., 431.),
         "Evolution",
         CORAL,
         "Speed of the random walk per oscillator cycle.",
@@ -245,65 +245,78 @@ fn wave(ui: &mut Ui, page: &Page) {
 }
 fn interact(ui: &mut Ui, page: &Page) {
     let (g, d) = (page.grid, &page.p.interact);
-    colored_card(ui, g.rect(352., 366., 276., 146.), LILAC);
-    page.title(ui, 368., 376., "04 / INTERACT");
+    colored_card(ui, g.rect(320., 366., 350., 146.), LILAC);
+    page.title(ui, 336., 376., "04 / INTERACT");
     page.knob(
         ui,
         &d.amount,
-        (412., 431.),
+        (376., 431.),
         "Interact",
         CORAL,
         "How much a second oscillator bends this one, from a hint to extreme. At 0% it doesn't run.",
     );
-    for (i, (mode, label)) in [
-        (Mode::Fm, "FM"),
-        (Mode::Pm, "PM"),
-        (Mode::PhaseDistortion, "Phase distortion"),
+    for (i, (mode, label, name)) in [
+        (Mode::Fm, "FM", "Frequency modulation"),
+        (Mode::Pm, "PM", "Phase modulation"),
+        (Mode::PhaseDistortion, "Phase dist.", "Phase distortion"),
     ]
     .into_iter()
     .enumerate()
     {
-        let r = g.rect(472., 397. + i as f32 * 37., 142., 31.);
+        let r = g.rect(428., 397. + i as f32 * 36., 96., 31.);
         let fill = if d.mode.value() == mode { MINT } else { BG };
-        if tinted_button(ui, r, label, fill).clicked() {
+        if tinted_button(ui, r, label, fill)
+            .on_hover_text(name)
+            .clicked()
+        {
             set(page.setter, &d.mode, mode);
         }
     }
     let on = d.amount.value() > 0.;
     let label = if on { "OSC 2 ON" } else { "OSC 2 OFF" };
-    status(ui, g.at(612., 383.), label, on);
+    status(ui, g.at(654., 383.), label, on);
+    // Oscillator 2's live wave, in grey while it doesn't run.
+    let graph = screen(ui, g.rect(534., 397., 122., 103.));
+    graph_lines(ui, graph, 4, 2);
+    let colour = if on { CORAL } else { PANEL };
+    let curve = d.curve.value();
+    page.shared.wave_two.draw(ui, graph, curve, colour);
 }
 fn walk(ui: &mut Ui, page: &Page) {
     let (g, p) = (page.grid, page.p);
-    colored_card(ui, g.rect(638., 366., 342., 146.), YELLOW);
-    page.title(ui, 654., 376., "05 / WALK");
-    for (label, y) in [("RANDOM", 412.5), ("CHAOTIC", 449.5), ("BARRIER", 486.5)] {
-        ui.painter().text(
-            g.at(654., y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::monospace(10.),
-            INK,
-        );
-    }
-    page.choices(ui, g.rect(714., 397., 252., 31.), &p.distribution, &RANDOM);
-    page.choices(ui, g.rect(714., 434., 252., 31.), &p.distribution, &CHAOTIC);
-    page.choices(ui, g.rect(714., 471., 252., 31.), &p.barriers, &BARRIERS);
+    colored_card(ui, g.rect(680., 366., 300., 146.), YELLOW);
+    page.title(ui, 696., 376., "05 / WALK");
+    page.choices(ui, g.rect(694., 397., 272., 31.), &p.distribution, &RANDOM);
+    page.choices(ui, g.rect(694., 434., 272., 31.), &p.distribution, &CHAOTIC);
+    page.choices(ui, g.rect(694., 471., 272., 31.), &p.barriers, &BARRIERS);
 }
+/// A small screen, and the part of it to draw on.
+fn screen(ui: &Ui, r: Rect) -> Rect {
+    surface(ui, r, 10, BG);
+    r.shrink2(vec2(12., 10.))
+}
+/// The envelope, the tone and the output, each with a picture of what its knobs do.
 fn sound(ui: &mut Ui, page: &Page) {
     let (g, p) = (page.grid, page.p);
     colored_card(ui, g.rect(20., 522., 960., 138.), BLUE);
     page.title(ui, 36., 532., "06 / SOUND");
-    let x = |i: usize| (194. + i as f32 * 140., 574.);
-    // Between the envelope, the tone and the output.
-    for x in [544., 824.] {
+    for x in [429., 657.] {
         dotted_divider(ui, g.at(x, 0.).x, g.at(0., 542.).y, g.at(0., 644.).y);
     }
+    let [note, filter, stage] = [34., 443., 671.].map(|x| screen(ui, g.rect(x, 554., 116., 92.)));
+    graph_lines(ui, note, 4, 2);
+    let [attack, release] = [&p.attack, &p.release].map(|p| p.modulated_normalized_value());
+    visuals::envelope(ui, note, attack, release);
+    graph_lines(ui, filter, 4, 2);
+    visuals::tone(ui, filter, p.tone.value());
+    page.shared.stage.draw(ui, stage, p.width.value());
+
     let glide = if p.mono.value() { CORAL } else { PANEL };
+    let y = 574.;
     page.knob(
         ui,
         &p.attack,
-        x(0),
+        (199., y),
         "Attack",
         CORAL,
         "Time for a note to bloom.",
@@ -311,16 +324,16 @@ fn sound(ui: &mut Ui, page: &Page) {
     page.knob(
         ui,
         &p.release,
-        x(1),
+        (287., y),
         "Release",
         CORAL,
         "Time for a note to fade by 60 dB.",
     );
-    page.knob(ui, &p.glide, x(2), "Glide", glide, "Mono portamento: 0–2000 ms, linear in pitch. Also glides drone pitch changes in Mono mode.");
+    page.knob(ui, &p.glide, (375., y), "Glide", glide, "Mono portamento: 0–2000 ms, linear in pitch. Also glides drone pitch changes in Mono mode.");
     page.knob(
         ui,
         &p.tone,
-        x(3),
+        (607., y),
         "Tone",
         MINT,
         "Two-pole low-pass filter cutoff.",
@@ -328,7 +341,7 @@ fn sound(ui: &mut Ui, page: &Page) {
     page.knob(
         ui,
         &p.width,
-        x(4),
+        (835., y),
         "Width",
         MINT,
         "Stereo spread of the voices. The dry drone stays centered.",
@@ -336,7 +349,7 @@ fn sound(ui: &mut Ui, page: &Page) {
     page.knob(
         ui,
         &p.gain,
-        x(5),
+        (925., y),
         "Output",
         YELLOW,
         "Final level, before a soft saturation stage.",
