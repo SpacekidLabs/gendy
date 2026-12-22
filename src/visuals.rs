@@ -38,7 +38,7 @@ impl Wave {
     pub fn count(&self) -> usize {
         self.count.load(Ordering::Relaxed).clamp(3, 24) as usize
     }
-    /// The wave as it is now: a coloured line and its breakpoints.
+    /// The wave as it is now: one plain line, with the colour in its breakpoints.
     pub(crate) fn draw(&self, ui: &Ui, graph: Rect, curve: f32, colour: Color32) {
         let count = self.count();
         let nodes: Vec<Pos2> = (0..=count)
@@ -63,16 +63,14 @@ impl Wave {
             }
         }
         path.push(nodes[count]);
-        for stroke in [Stroke::new(6., colour), Stroke::new(1.7, INK)] {
-            ui.painter().add(Shape::line(path.clone(), stroke));
-        }
+        ui.painter().add(Shape::line(path, Stroke::new(2., INK)));
         let (radius, line) = if graph.height() > 100. {
             (4.5, 2.)
         } else {
             (3.5, 1.6)
         };
         for point in nodes {
-            ui.painter().circle_filled(point, radius, BG);
+            ui.painter().circle_filled(point, radius, colour);
             ui.painter()
                 .circle_stroke(point, radius, Stroke::new(line, INK));
         }
@@ -123,9 +121,7 @@ impl WalkPicture<'_> {
             .enumerate()
             .map(|(i, height)| pos2(plot.left() + i as f32 / 179. * plot.width(), y(height)))
             .collect();
-        ui.painter()
-            .add(Shape::line(path.clone(), Stroke::new(5., self.colour)));
-        ui.painter().add(Shape::line(path, Stroke::new(1.5, INK)));
+        ui.painter().add(Shape::line(path, Stroke::new(1.6, INK)));
     }
     /// The picture, with a handle on each limit that drags Range.
     pub fn show(&self, ui: &mut Ui, page: &Page, plot: Rect) {

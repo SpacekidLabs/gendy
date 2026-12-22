@@ -5,7 +5,7 @@
 A new Detail page and small tidying of the window. The sound is the same.
 
 - **Play:** the value rings on the WAVE knobs show (they were green on green). The mutation field names its axes and shows Time and Amplitude in %. A lamp in INTERACT's title row says whether oscillator 2 is on. Thin dotted lines group the SOUND knobs.
-- **Waves and drag fields** have no glow around them any more.
+- **Pictures** are drawn with plain lines: no glow around the waves or the mutation field's dot.
 - **Top bar:** the preset box is wider and an edited sound has a dot after its name instead of a cut-off "(changed)". POLY and MONO are one switch. DRONE and FREEZE are neutral while they're off.
 - **Detail:** redrawn as four panels, each with a picture of what its knobs do, with every control it had.
   - **WALK:** a picture per oscillator. Drag its dashed limits to set Range; it follows Range up to 100% (it stopped changing at 50%).

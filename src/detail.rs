@@ -197,20 +197,36 @@ fn playing_picture(ui: &Ui, page: &Page, r: Rect) {
             Stroke::NONE,
         ));
     }
-    for (path, colour) in [(line(&ceiling), LILAC), (low, MINT)] {
-        ui.painter()
-            .add(Shape::line(path.clone(), Stroke::new(5.5, colour)));
-        ui.painter().add(Shape::line(path, Stroke::new(1.6, INK)));
-    }
+    ui.painter().add(Shape::line(low, Stroke::new(1.8, INK)));
+    // Dashed, as in the legend, to tell it from the drift.
+    ui.painter().extend(Shape::dashed_line(
+        &line(&ceiling),
+        Stroke::new(1.8, INK),
+        6.,
+        4.,
+    ));
     let foot = |x: f32| pos2(x, r.bottom() - 11.);
     label(ui, foot(plot.left()), Align2::LEFT_CENTER, "SOFT", 8.);
     label(ui, foot(plot.right()), Align2::RIGHT_CENTER, "HARD", 8.);
-    for (x, colour, text) in [(-66., MINT, "DRIFT"), (18., LILAC, "SQUEEZE")] {
-        let at = foot(plot.center().x + x);
-        ui.painter().circle_filled(at, 3.4, colour);
-        ui.painter().circle_stroke(at, 3.4, Stroke::new(1.1, INK));
-        label(ui, at + vec2(8., 0.), Align2::LEFT_CENTER, text, 8.);
-    }
+    let legend = foot(plot.center().x - 66.);
+    ui.painter().circle_filled(legend, 3.4, MINT);
+    ui.painter()
+        .circle_stroke(legend, 3.4, Stroke::new(1.1, INK));
+    label(ui, legend + vec2(8., 0.), Align2::LEFT_CENTER, "DRIFT", 8.);
+    let legend = foot(plot.center().x + 18.);
+    ui.painter().extend(Shape::dashed_line(
+        &[legend - vec2(12., 0.), legend + vec2(4., 0.)],
+        Stroke::new(1.8, INK),
+        6.,
+        4.,
+    ));
+    label(
+        ui,
+        legend + vec2(8., 0.),
+        Align2::LEFT_CENTER,
+        "SQUEEZE",
+        8.,
+    );
     // How much of the largest bend the wheel reaches, up and down.
     let bar = Rect::from_center_size(
         pos2(r.right() - 36., plot.center().y),
@@ -265,12 +281,10 @@ fn notes_picture(ui: &Ui, page: &Page, r: Rect) {
             start += steps;
         }
         let first = path[0];
+        ui.painter().add(Shape::line(path, Stroke::new(1.6, INK)));
+        ui.painter().circle_filled(first, 3.6, colour);
         ui.painter()
-            .add(Shape::line(path.clone(), Stroke::new(4.5, colour)));
-        ui.painter().add(Shape::line(path, Stroke::new(1.4, INK)));
-        ui.painter().circle_filled(first, 3.2, BG);
-        ui.painter()
-            .circle_stroke(first, 3.2, Stroke::new(1.5, INK));
+            .circle_stroke(first, 3.6, Stroke::new(1.5, INK));
         let foot = pos2(cell.center().x, r.bottom() - 11.);
         label(ui, foot, Align2::CENTER_CENTER, note, 8.);
     }
