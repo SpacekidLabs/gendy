@@ -2059,14 +2059,15 @@ impl Engine {
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count() + usize::from(self.drone.active)
     }
-    pub fn display_oscillator(&self) -> &Oscillator {
-        &self
+    /// Both oscillators of the newest voice, or of the drone, for a picture.
+    pub fn display_oscillators(&self) -> [&Oscillator; 2] {
+        let voice = self
             .voices
             .iter()
             .filter(|v| v.active)
             .max_by_key(|v| v.age)
-            .unwrap_or(&self.drone)
-            .oscillator
+            .unwrap_or(&self.drone);
+        [&voice.oscillator, &voice.second.oscillator]
     }
     #[inline]
     fn update_cached(&mut self, s: &Settings) {

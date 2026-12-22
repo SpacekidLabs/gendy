@@ -2,10 +2,11 @@
 use crate::{
     editor::{
         colored_card, dotted_divider, mono, status, surface, tinted_button, Page, BARRIERS, BG,
-        BLUE, CHAOTIC, CORAL, GREEN, GRID, INK, LILAC, MINT, MUTED, PANEL, PINK, RANDOM, YELLOW,
+        BLUE, CHAOTIC, CORAL, GREEN, INK, LILAC, MINT, MUTED, PANEL, PINK, RANDOM, YELLOW,
     },
     interact::Mode,
     sound::set,
+    visuals::graph_lines,
     StartShape,
 };
 use nih_plug::prelude::*;
@@ -56,7 +57,7 @@ fn waveform(ui: &mut Ui, page: &Page, resetting: &mut bool) {
     let (g, p, shared) = (page.grid, page.p, page.shared);
     colored_card(ui, g.rect(20., 122., 608., 234.), BLUE);
     page.title(ui, 36., 132., "01 / WAVEFORM");
-    let count = shared.count.load(Ordering::Relaxed).clamp(3, 24) as usize;
+    let count = shared.wave.count();
     let state = if p.freeze.value() {
         "FROZEN"
     } else if shared.voices.load(Ordering::Relaxed) > 0 {
@@ -73,49 +74,8 @@ fn waveform(ui: &mut Ui, page: &Page, resetting: &mut bool) {
     );
     surface(ui, g.rect(34., 154., 580., 152.), 12, BG);
     let graph = g.rect(52., 166., 544., 128.);
-    for i in 0..=8 {
-        let x = graph.left() + i as f32 / 8. * graph.width();
-        ui.painter()
-            .vline(x, graph.y_range(), Stroke::new(0.7, GRID));
-    }
-    for i in 0..=4 {
-        let y = graph.top() + i as f32 / 4. * graph.height();
-        ui.painter()
-            .hline(graph.x_range(), y, Stroke::new(0.7, GRID));
-    }
-    let nodes: Vec<Pos2> = (0..=count)
-        .map(|i| {
-            let x = shared.edges[i].load(Ordering::Relaxed).clamp(0., 1.);
-            let y = shared.amplitudes[i % count].load(Ordering::Relaxed);
-            pos2(
-                graph.left() + x * graph.width(),
-                graph.center().y - y * graph.height() * 0.46,
-            )
-        })
-        .collect();
-    let mut path = Vec::new();
-    for segment in nodes.windows(2) {
-        for j in 0..12 {
-            let t = j as f32 / 12.;
-            let blend = t + (t * t * (3. - 2. * t) - t) * p.curve.value();
-            path.push(pos2(
-                segment[0].x + (segment[1].x - segment[0].x) * t,
-                segment[0].y + (segment[1].y - segment[0].y) * blend,
-            ));
-        }
-    }
-    path.push(nodes[count]);
-    for stroke in [
-        Stroke::new(15., Color32::from_rgb(221, 247, 212)),
-        Stroke::new(6., MINT),
-        Stroke::new(1.7, INK),
-    ] {
-        ui.painter().add(Shape::line(path.clone(), stroke));
-    }
-    for point in nodes {
-        ui.painter().circle_filled(point, 4.5, BG);
-        ui.painter().circle_stroke(point, 4.5, Stroke::new(2., INK));
-    }
+    graph_lines(ui, graph, 8, 4);
+    shared.wave.draw(ui, graph, p.curve.value(), MINT);
     mono(ui, g.at(37., 325.), "SHAPE", 10., INK);
     for (i, shape) in StartShape::ALL.into_iter().enumerate() {
         let r = g.rect(78. + i as f32 * 56., 315., 50., 32.);
@@ -183,8 +143,6 @@ fn mutation(ui: &mut Ui, page: &Page) {
         .vline(dot.x, field.y_range(), Stroke::new(0.7, MUTED));
     ui.painter()
         .hline(field.x_range(), dot.y, Stroke::new(0.7, MUTED));
-    ui.painter()
-        .circle_filled(dot, 22., CORAL.gamma_multiply(0.38));
     ui.painter()
         .circle_stroke(dot, 13., Stroke::new(1.2, MUTED));
     ui.painter().circle_filled(dot, 6.5, CORAL);

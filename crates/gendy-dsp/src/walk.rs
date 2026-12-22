@@ -104,12 +104,12 @@ impl Track {
         barrier.bound(next, low, high)
     }
 }
-/// How one point at height 0 would walk with large steps, for a picture.
-pub fn preview(walk: Walk, barrier: Barrier) -> impl Iterator<Item = f32> {
+/// How one point at height 0 would walk from this seed with large steps, for a picture.
+pub fn preview(seed: u32, walk: Walk, barrier: Barrier) -> impl Iterator<Item = f32> {
     let mut track = Track::new();
-    let mut rng = super::Rng(0x9e37_79b9);
+    let mut rng = super::Rng(u64::from(seed.max(1)).wrapping_mul(0x9e37_79b9));
     let mut value = 0.;
-    (0..180).map(move |_| {
+    std::iter::repeat_with(move || {
         let step = rng.next() * 2. - 1.;
         value = track.advance(0, value, step, 0.4, walk, HEIGHTS, barrier);
         value

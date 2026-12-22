@@ -1,4 +1,4 @@
-use gendy_dsp::{Barrier, Distribution, Engine, Settings, Shape, Walk, MAX_POINTS};
+use gendy_dsp::{Barrier, Distribution, Engine, Settings, Shape, Walk};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::{
@@ -18,6 +18,7 @@ mod presets;
 mod sound;
 mod tuning;
 mod update_check;
+mod visuals;
 
 /// Into the FX chain 12 dB down, and back up after it. Keeps GENDY's chords and hot output
 /// levels in MULTI's calibrated sweet spot (−18 dBFS RMS) so DIODE, PHASER, CHORUS and DELAY
@@ -585,9 +586,9 @@ impl GendyParams {
     }
 }
 pub struct Shared {
-    pub amplitudes: [AtomicF32; MAX_POINTS],
-    pub edges: [AtomicF32; MAX_POINTS + 1],
-    pub count: AtomicU32,
+    /// Oscillator 1's wave.
+    pub wave: visuals::Wave,
+    pub wave_two: visuals::Wave,
     pub voices: AtomicU32,
     pub peak: AtomicF32,
     pub panic: AtomicBool,
@@ -598,11 +599,8 @@ pub struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         Self {
-            amplitudes: std::array::from_fn(|i| {
-                AtomicF32::new((i as f32 / 12. * std::f32::consts::TAU).sin() * 0.75)
-            }),
-            edges: std::array::from_fn(|i| AtomicF32::new(i as f32 / 12.)),
-            count: AtomicU32::new(12),
+            wave: Default::default(),
+            wave_two: Default::default(),
             voices: AtomicU32::new(0),
             peak: AtomicF32::new(0.),
             panic: AtomicBool::new(false),
@@ -870,16 +868,9 @@ impl Plugin for Gendy {
             index = end;
         }
         if self.params.editor_state.is_open() {
-            let osc = self.engine.display_oscillator();
-            for i in 0..MAX_POINTS {
-                self.shared.amplitudes[i].store(osc.amplitudes[i], Ordering::Relaxed);
-            }
-            for i in 0..=MAX_POINTS {
-                self.shared.edges[i].store(osc.edges[i], Ordering::Relaxed);
-            }
-            self.shared
-                .count
-                .store(osc.count() as u32, Ordering::Relaxed);
+            let [one, two] = self.engine.display_oscillators();
+            self.shared.wave.store(one);
+            self.shared.wave_two.store(two);
             self.shared
                 .voices
                 .store(self.engine.active_voices() as u32, Ordering::Relaxed);
