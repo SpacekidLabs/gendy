@@ -7,10 +7,39 @@ use serde_json::{json, Map, Value as Json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
 const EXTENSION: &str = "gendy";
 const FORMAT: &str = "gendy-preset";
+
+/// The factory sounds that use the MOD page, after the ones in `FACTORY_NAMES`: what differs
+/// from the default sound, as in a preset file. Sessions remember a sound by its number, so
+/// new ones go to the end.
+static MOD_SOUNDS: LazyLock<Vec<(String, Json)>> = LazyLock::new(|| {
+    let list: Vec<Json> = serde_json::from_str(include_str!("mod_sounds.json")).unwrap_or_default();
+    list.into_iter()
+        .filter_map(|sound| Some((sound["name"].as_str()?.to_owned(), sound["params"].clone())))
+        .collect()
+});
+pub fn factory_count() -> usize {
+    FACTORY_NAMES.len() + MOD_SOUNDS.len()
+}
+fn factory_name(index: usize) -> &'static str {
+    match index.checked_sub(FACTORY_NAMES.len()) {
+        Some(index) => MOD_SOUNDS.get(index).map_or("", |(name, _)| name),
+        None => FACTORY_NAMES[index],
+    }
+}
+fn factory_sound(params: &GendyParams, index: usize) -> Vec<Value> {
+    let own = index
+        .checked_sub(FACTORY_NAMES.len())
+        .and_then(|index| MOD_SOUNDS.get(index)?.1.as_object());
+    match own {
+        Some(own) => with_saved(params, own),
+        None => params.sound(&factory_preset(index)),
+    }
+}
 
 /// Which preset was chosen last. Saved with the session as text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,11 +53,7 @@ impl Chosen {
             Some(("user", name)) => Self::User(name.to_owned()),
             Some(("factory", number)) => {
                 let index = number.parse().unwrap_or(0);
-                Self::Factory(if index < FACTORY_NAMES.len() {
-                    index
-                } else {
-                    0
-                })
+                Self::Factory(if index < factory_count() { index } else { 0 })
             }
             _ => Self::Factory(0),
         }
@@ -41,13 +66,13 @@ impl Chosen {
     }
     pub fn name(&self) -> String {
         match self {
-            Self::Factory(index) => format!("{:02}   {}", index + 1, FACTORY_NAMES[*index]),
+            Self::Factory(index) => format!("{:02}   {}", index + 1, factory_name(*index)),
             Self::User(name) => name.clone(),
         }
     }
     /// The preset `by` places further in the menu: factory sounds, then your own.
     pub fn step(&self, by: isize, names: &[String]) -> Self {
-        let all: Vec<Self> = (0..FACTORY_NAMES.len())
+        let all: Vec<Self> = (0..factory_count())
             .map(Self::Factory)
             .chain(names.iter().cloned().map(Self::User))
             .collect();
@@ -70,6 +95,10 @@ pub fn from_json(params: &GendyParams, json: &Json) -> Result<Vec<Value>, String
     let saved = json["params"]
         .as_object()
         .ok_or("This preset has no settings.")?;
+    Ok(with_saved(params, saved))
+}
+/// The default sound, but for what was saved.
+fn with_saved(params: &GendyParams, saved: &Map<String, Json>) -> Vec<Value> {
     let ids = params.param_map();
     let mut values = params.sound(&Settings::default());
     for value in &mut values {
@@ -80,7 +109,7 @@ pub fn from_json(params: &GendyParams, json: &Json) -> Result<Vec<Value>, String
             }
         }
     }
-    Ok(values)
+    values
 }
 pub fn to_json(params: &GendyParams, values: &[Value]) -> Json {
     let ids = params.param_map();
@@ -269,7 +298,7 @@ impl Bank {
     /// The values of a preset for these parameters.
     pub fn values(&self, chosen: &Chosen, params: &GendyParams) -> Result<Vec<Value>, String> {
         match chosen {
-            Chosen::Factory(index) => Ok(params.sound(&factory_preset(*index))),
+            Chosen::Factory(index) => Ok(factory_sound(params, *index)),
             Chosen::User(name) => from_json(params, &self.load(name)?),
         }
     }
@@ -461,7 +490,7 @@ mod tests {
     #[test]
     fn the_chosen_preset_is_remembered_and_next_goes_on_from_it() {
         let names: Vec<String> = ["a", "b"].map(String::from).into();
-        let last = FACTORY_NAMES.len() - 1;
+        let last = factory_count() - 1;
         for chosen in [Chosen::Factory(4), Chosen::User("my: own".into())] {
             assert_eq!(Chosen::parse(&chosen.text()), chosen);
         }
@@ -512,6 +541,30 @@ mod tests {
             found += 1;
         }
         assert_eq!(found, 98);
+    }
+    #[test]
+    fn every_mod_sound_is_complete_and_within_its_knobs() {
+        let p = GendyParams::default();
+        let ids = p.param_map();
+        assert_eq!(MOD_SOUNDS.len(), 26);
+        let names: std::collections::HashSet<_> = (0..factory_count()).map(factory_name).collect();
+        assert_eq!(names.len(), factory_count());
+        for (i, (name, params)) in MOD_SOUNDS.iter().enumerate() {
+            let values = factory_sound(&p, FACTORY_NAMES.len() + i);
+            let own = params.as_object().unwrap();
+            assert!(own.keys().any(|id| id.starts_with("r-")), "{name}");
+            for (id, wanted) in own {
+                let (_, ptr, _) = ids.iter().find(|(i, _, _)| i == id).unwrap();
+                let value = values.iter().find(|v| v.param == *ptr).unwrap();
+                let holds = value.plain();
+                let same = match (wanted.as_f64(), holds.as_f64()) {
+                    (Some(a), Some(b)) => (a - b).abs() <= 1e-3 * a.abs().max(1.),
+                    _ => *wanted == holds,
+                };
+                assert!(same, "{name}: {id} {wanted} {holds}");
+            }
+            assert!(!sound::matches(&values), "{name}");
+        }
     }
     #[test]
     fn changed_means_different_from_the_chosen_preset() {

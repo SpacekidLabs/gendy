@@ -1,7 +1,7 @@
 //! The preset menu: factory sounds, your own, and what you can do with them.
 use crate::{
     editor::{icon_button, surface, Icon, BG, CORAL, GRID, INK},
-    presets::{to_json, Bank, Chosen},
+    presets::{factory_count, to_json, Bank, Chosen},
     sound::{self, History, Value},
     GendyParams, Shared,
 };
@@ -206,7 +206,7 @@ impl Browser {
             }
             ComboBox::from_id_salt("presets")
                 .width(middle.width())
-                .height(420.)
+                .height(590.)
                 .truncate()
                 .selected_text(RichText::new(label).strong())
                 .show_ui(ui, |ui| {
@@ -232,15 +232,29 @@ impl Browser {
         {
             self.refresh();
         }
+        // Close together, so the whole menu fits in the window.
+        ui.spacing_mut().button_padding.y = 2.;
+        ui.spacing_mut().item_spacing.y = 3.;
         let mut pick = None;
-        for i in 0..FACTORY_NAMES.len() {
-            let entry = Chosen::Factory(i);
-            if ui
-                .selectable_label(*chosen == entry, entry.name())
-                .clicked()
-            {
-                pick = Some(entry);
+        let own = FACTORY_NAMES.len();
+        for (title, sounds) in [("", 0..own), ("With MOD", own..factory_count())] {
+            if !title.is_empty() {
+                ui.separator();
+                ui.weak(title);
             }
+            // Two columns, so everything below stays in sight.
+            let rows = sounds.len().div_ceil(2);
+            ui.columns(2, |columns| {
+                for (at, i) in sounds.enumerate() {
+                    let entry = Chosen::Factory(i);
+                    if columns[at / rows]
+                        .selectable_label(*chosen == entry, entry.name())
+                        .clicked()
+                    {
+                        pick = Some(entry);
+                    }
+                }
+            });
         }
         ui.separator();
         ui.weak("Your presets");

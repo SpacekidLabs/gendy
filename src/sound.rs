@@ -113,7 +113,7 @@ impl GendyParams {
             }
             values.push(of(&f.mix, spec.mix));
         }
-        // The factory sounds have no routes.
+        // `s` knows no routes: see `presets::MOD_SOUNDS`.
         let m = &self.modulation;
         values.extend([
             choice(&m.lfo_shape, m.lfo_shape.default_plain_value()),

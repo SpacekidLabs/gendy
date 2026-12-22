@@ -9,7 +9,8 @@ A MOD page, a new Detail page, live pictures on Play and FX, and small tidying o
   - **Fourteen targets:** Time, Amplitude, Points, Roundness, Evolution, Smoothness, Range, Interact, Tone, Width, Output, and the phaser's Centre and Mix of the delay and the reverb (these three follow the newest note).
   - Click a place to add 50%, drag or scroll it for any amount (below 0 turns it round), double-click to remove it.
   - The LFO and the walk follow the song's tempo and place, or run free in Hz.
-  - Routes are saved with sounds, sessions and presets, and every amount can be automated. The factory sounds have none and RANDOM clears them.
+  - Routes are saved with sounds, sessions and presets, and every amount can be automated. The die clears them.
+- **26 new factory sounds** that use the MOD page, numbers 12 to 37: basses, keys, pads, rhythms, leads and textures. Many of them use the built-in effects too. The first 11 are as they were.
 
 - **Play:** the value rings on the WAVE knobs show (they were green on green). The mutation field names its axes and shows Time and Amplitude in %. A lamp in INTERACT's title row says whether oscillator 2 is on. Thin dotted lines group the SOUND knobs.
   - **INTERACT:** oscillator 2's live wave, grey while it's off.

@@ -32,7 +32,7 @@ It installs these three plugins and nothing else:
 ## Start here
 
 1. Load GENDY on an instrument track and hold a note, or press **DRONE**.
-2. Pick a factory preset with the ◀ ▶ buttons at the top. Try **Glass garden**, **Slow weather** and **Copper wire**; numbers 06–11 use two oscillators.
+2. Pick a factory preset with the ◀ ▶ buttons at the top. Try **Glass garden**, **Slow weather** and **Copper wire**; numbers 06–11 use two oscillators, and 12–37 move by themselves with the MOD page.
 3. Drag in the **Mutation field**. Right makes the timing of the points drift more, up makes their height drift more. Start near the lower left and move slowly toward the upper right.
 4. Turn **Evolution** to set how far the waveform walks each cycle. **FREEZE** holds the shape you have now.
 5. Turn up **Interact** for the second oscillator.

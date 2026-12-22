@@ -739,6 +739,8 @@ fn style(ctx: &Context) {
     style.visuals.widgets.active.weak_bg_fill = MINT;
     style.visuals.selection.bg_fill = MINT;
     style.spacing.item_spacing = vec2(8., 8.);
+    // Room for the whole preset menu: a popup is never higher than this.
+    style.spacing.default_area_size = vec2(600., 640.);
     ctx.set_style(style);
     // The zoom follows the window size; Cmd +/- must not change it on its own.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
