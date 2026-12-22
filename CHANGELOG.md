@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1 (2026-12-22)
+
+Fixes for the AU (Logic Pro, GarageBand, Ableton Live). The sound is the same.
+
+- The AU opens its window when the VST3 is loaded in the same session (#40). Before, it stayed without a window.
+- The AU no longer crashes when a host asks for a control's current value as text.
+
 ## 1.2.0 (2026-12-19)
 
 Built-in FX page, and much lower CPU.

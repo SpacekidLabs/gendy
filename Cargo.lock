@@ -1011,7 +1011,7 @@ version = "0.1.0"
 
 [[package]]
 name = "gendy1"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "cc",
  "clap-wrapper",
