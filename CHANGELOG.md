@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.2 (unreleased)
+## 1.2.2 (2026-12-22)
 
 A MOD page, a new Detail page, live pictures on Play and FX, and small tidying of the window. Sounds without modulation are the same.
 
