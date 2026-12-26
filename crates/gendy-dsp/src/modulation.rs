@@ -1,4 +1,4 @@
-//! What moves what: seven sources, fourteen targets, and an amount for every pair.
+//! What moves what: seven sources, fifteen targets, and an amount for every pair.
 //! Every note has its own LFO, envelope and walk. The effects, which all notes share, follow
 //! the newest note.
 use super::{
@@ -8,7 +8,7 @@ use super::{
 use std::f64::consts::TAU;
 
 pub const SOURCES: usize = 7;
-pub const TARGETS: usize = 14;
+pub const TARGETS: usize = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -31,6 +31,7 @@ pub enum Target {
     Smoothness,
     Range,
     Interact,
+    Pitch,
     Tone,
     Width,
     Output,
@@ -107,6 +108,8 @@ impl Default for Modulation {
         }
     }
 }
+/// Which targets anything moves.
+pub(crate) type Moved = [bool; TARGETS];
 impl Modulation {
     pub fn active(&self) -> bool {
         self.routes.iter().flatten().any(|amount| *amount != 0.)
@@ -114,6 +117,10 @@ impl Modulation {
     /// Whether anything moves this target.
     pub fn moves(&self, target: Target) -> bool {
         self.routes.iter().any(|row| row[target as usize] != 0.)
+    }
+    /// `moves` for every target.
+    pub(crate) fn moved(&self) -> Moved {
+        std::array::from_fn(|target| self.routes.iter().any(|row| row[target] != 0.))
     }
     /// How far the sources move a target.
     pub fn sum(&self, target: Target, now: &[f32; SOURCES]) -> f32 {
@@ -304,9 +311,26 @@ impl Mods {
             self.stage_time = 0.;
         }
     }
+    /// What Pitch's sources multiply the note's frequency by: an octave at 100%.
+    pub fn pitch(&self, m: &Modulation, moved: &Moved) -> f32 {
+        if !moved[Target::Pitch as usize] {
+            return 1.;
+        }
+        let octaves = m.sum(Target::Pitch, &self.now);
+        if octaves == 0. {
+            return 1.;
+        }
+        octaves.clamp(-PITCH, PITCH).exp2()
+    }
     /// Move the settings of a note, and return the gain that Output's targets add to it.
-    pub fn apply(&self, m: &Modulation, s: &mut Settings) -> f32 {
-        let sum = |target| m.sum(target, &self.now);
+    pub fn apply(&self, m: &Modulation, moved: &Moved, s: &mut Settings) -> f32 {
+        let sum = |target| {
+            if moved[target as usize] {
+                m.sum(target, &self.now)
+            } else {
+                0.
+            }
+        };
         for (value, target) in [
             (&mut s.time, Target::Time),
             (&mut s.amplitude, Target::Amplitude),
@@ -357,6 +381,8 @@ impl Mods {
 /// The ends of the Tone (Hz) and Output (dB) knobs. The bottom of Output is silence.
 const TONE: [f32; 2] = [150., 18_000.];
 const OUTPUT: [f32; 2] = [-36., 6.];
+/// However many sources move Pitch, it stays within so many octaves of the note.
+const PITCH: f32 = 4.;
 
 /// The sources of the newest note, for a picture.
 #[derive(Clone, Copy, Debug, PartialEq)]

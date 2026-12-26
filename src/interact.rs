@@ -3,14 +3,29 @@ use crate::{percent, Probability};
 use gendy_dsp::{InteractSettings, Interaction, SecondOscillator, Walk};
 use nih_plug::prelude::*;
 
+/// The order matters: until 1.2.2 there were only FM, PM and Phase distortion, and a VST3 host
+/// keeps automation as 0, 1/2 and 1. So these stay first, middle and last. CLAP and AU hosts keep
+/// the numbers 0, 1 and 2: `vendor/nih_plug/src/wrapper/clap/order.rs` puts them right.
 #[derive(Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     #[id = "fm"]
     #[name = "FM"]
     Fm,
+    #[id = "ring"]
+    #[name = "Ring"]
+    Ring,
+    #[id = "sync"]
+    #[name = "Sync"]
+    Sync,
     #[id = "pm"]
     #[name = "PM"]
     Pm,
+    #[id = "cross"]
+    #[name = "Cross"]
+    Cross,
+    #[id = "shared"]
+    #[name = "Shared points"]
+    Shared,
     #[id = "pd"]
     #[name = "Phase distortion"]
     PhaseDistortion,
@@ -21,6 +36,10 @@ impl Mode {
             Interaction::Fm => Self::Fm,
             Interaction::Pm => Self::Pm,
             Interaction::PhaseDistortion => Self::PhaseDistortion,
+            Interaction::Ring => Self::Ring,
+            Interaction::Sync => Self::Sync,
+            Interaction::Cross => Self::Cross,
+            Interaction::Shared => Self::Shared,
         }
     }
     fn dsp(self) -> Interaction {
@@ -28,6 +47,10 @@ impl Mode {
             Self::Fm => Interaction::Fm,
             Self::Pm => Interaction::Pm,
             Self::PhaseDistortion => Interaction::PhaseDistortion,
+            Self::Ring => Interaction::Ring,
+            Self::Sync => Interaction::Sync,
+            Self::Cross => Interaction::Cross,
+            Self::Shared => Interaction::Shared,
         }
     }
 }
@@ -121,5 +144,19 @@ impl InteractParams {
                 },
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn automation_of_the_mode_from_1_2_2_still_means_the_same() {
+        let p = InteractParams::default();
+        for (at, mode) in [(0., Mode::Fm), (0.5, Mode::Pm), (1., Mode::PhaseDistortion)] {
+            assert_eq!(p.mode.preview_plain(at), mode);
+        }
+        assert_eq!(p.mode.name(), "Interact mode");
+        assert_eq!(p.mode.step_count(), Some(6));
     }
 }

@@ -1,9 +1,13 @@
 use super::*;
 
-const MODES: [Interaction; 3] = [
+const MODES: [Interaction; 7] = [
     Interaction::Fm,
     Interaction::Pm,
     Interaction::PhaseDistortion,
+    Interaction::Ring,
+    Interaction::Sync,
+    Interaction::Cross,
+    Interaction::Shared,
 ];
 fn with(amount: f32, mode: Interaction) -> Settings {
     let mut s = Settings::default();
@@ -57,7 +61,13 @@ fn every_mode_goes_from_subtle_to_extreme() {
         let dry = render(&frozen(0., mode));
         let wet = |amount| render(&frozen(amount, mode));
         let close = distance(&dry, &wet(0.02));
-        assert!(close < 0.06, "{mode:?}: {close}");
+        // Sync speeds the first oscillator up from the start: a little further, still subtle.
+        let limit = if mode == Interaction::Sync {
+            0.15
+        } else {
+            0.06
+        };
+        assert!(close < limit, "{mode:?}: {close}");
         // Brighter and further away towards the end, at about the same level.
         let high = |x: &[f32]| {
             let d: Vec<f32> = x.windows(2).map(|w| w[1] - w[0]).collect();
@@ -210,15 +220,202 @@ fn extremes_automation_and_presets_remain_finite() {
             s.interact.second.time = 1.;
             s.interact.second.rate = 1.;
             s.interact.second.walk.smoothness = 1.;
-            for j in 0..3000 {
+            for j in 0..7000 {
                 if j % 500 == 0 {
-                    s.interact.mode = MODES[j / 500 % 3];
+                    s.interact.mode = MODES[j / 500 % 7];
                     s.interact.amount = [1., 0., 0.3][j / 500 % 3];
                     s.points = if j % 1000 == 0 { 3 } else { 24 };
                 }
                 for x in e.sample(&s) {
                     assert!(x.is_finite() && x.abs() <= 1., "{sr} {i} {j}: {x}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_modes_faster_than_they_fade_does_not_click() {
+    let mut e = Engine::new(48000.);
+    e.note_on(0, 36, 1.);
+    let set = |mode| {
+        let mut s = Settings {
+            freeze: true,
+            curve: 1.,
+            tone: 18000.,
+            gain: 1.,
+            ..with(0.5, mode)
+        };
+        s.interact.second.curve = 1.;
+        s
+    };
+    let (mut still, mut moving, mut last) = (0f32, 0f32, 0f32);
+    for i in 0..96000 {
+        // Every mode alone first, then a new one every 5 ms.
+        let mode = if i < 56000 {
+            MODES[i / 8000]
+        } else {
+            MODES[i / 240 * 3 % 7]
+        };
+        let x = e.sample(&set(mode))[0];
+        let step = (x - last).abs();
+        last = x;
+        if i >= 56000 {
+            moving = moving.max(step);
+        } else if i % 8000 > 2000 {
+            still = still.max(step);
+        }
+    }
+    assert!(moving < still * 1.5, "{still} {moving}");
+}
+
+#[test]
+fn a_frozen_wave_comes_back_when_shared_points_ends() {
+    let mut e = Engine::new(48000.);
+    e.note_on(0, 48, 1.);
+    let mut s = Settings {
+        freeze: true,
+        ..with(0., Interaction::Shared)
+    };
+    let run = |e: &mut Engine, s: &Settings| {
+        for _ in 0..4800 {
+            e.sample(s);
+        }
+    };
+    run(&mut e, &s);
+    let shape = |e: &Engine| {
+        (
+            *e.voices[0].oscillator.heights(),
+            e.voices[0].oscillator.edges,
+        )
+    };
+    let before = shape(&e);
+    s.interact.amount = 0.8;
+    run(&mut e, &s);
+    assert_ne!(before, shape(&e));
+    s.interact.mode = Interaction::Fm;
+    run(&mut e, &s);
+    assert_eq!(before, shape(&e));
+    s.interact.mode = Interaction::Shared;
+    run(&mut e, &s);
+    s.interact.amount = 0.;
+    run(&mut e, &s);
+    assert_eq!(before, shape(&e));
+}
+
+#[test]
+fn blocks_and_single_samples_are_the_same_in_every_mode() {
+    for mode in MODES {
+        let mut e = [Engine::new(48000.), Engine::new(48000.)];
+        for e in &mut e {
+            for n in [40, 52, 59] {
+                e.note_on(0, n, 0.8);
+            }
+        }
+        for (i, amount) in [0.4, 0.9, 0., 0.7].into_iter().enumerate() {
+            let s = with(amount, if i == 3 { Interaction::Fm } else { mode });
+            let mut block = vec![[0f32; 2]; 4096];
+            e[0].render_block(&s, &mut block);
+            for (k, x) in block.into_iter().enumerate() {
+                let y = e[1].sample(&s);
+                let apart = (x[0] - y[0]).abs().max((x[1] - y[1]).abs());
+                assert!(apart < 1e-3, "{mode:?} {i} {k}: {x:?} {y:?}");
+            }
+        }
+    }
+}
+#[test]
+fn an_oscillator_that_is_moved_reads_from_its_new_place_at_once() {
+    let s = Settings::default();
+    let mut o = Oscillator::new(5);
+    for _ in 0..5000 {
+        o.sample(100., 192000., &s);
+    }
+    for phase in [0.9, 0.1, 0.55, 0.02, 0.7] {
+        o.displacement = 0.4;
+        o.go_to(phase);
+        let mut truth = o.clone();
+        let (a, b) = truth.shapes(phase + 1e-4, s.curve);
+        let expected = a + (b - a) * (phase + 1e-4);
+        o.tick_plain(1e-4, 1., 1., &s);
+        assert!((o.last - expected).abs() < 1e-5, "{phase}: {}", o.last);
+    }
+}
+#[test]
+fn a_block_is_the_same_as_its_samples_in_every_mode() {
+    use Interaction::*;
+    for mode in [Fm, Pm, PhaseDistortion, Ring, Sync, Cross, Shared] {
+        for amount in [0.2, 0.6, 1.] {
+            let mut s = Settings {
+                sustain: 0.5,
+                decay: 0.3,
+                release: 0.2,
+                ..Settings::default()
+            };
+            s.interact.mode = mode;
+            s.interact.amount = amount;
+            let mut e = [Engine::new(48000.), Engine::new(48000.)];
+            for e in &mut e {
+                e.note_on(0, 38, 0.9);
+                e.note_on(0, 71, 0.6);
+            }
+            let (mut block, mut worst) = ([[0f32; 2]; 32], 0f32);
+            for k in 0..900 {
+                if k == 600 {
+                    e.iter_mut().for_each(|e| e.note_off(0, 38));
+                }
+                e[0].render_block(&s, &mut block);
+                for x in block {
+                    let y = e[1].sample(&s);
+                    worst = worst.max((x[0] - y[0]).abs()).max((x[1] - y[1]).abs());
+                }
+            }
+            assert!(worst < 1e-5, "{mode:?} {amount}: {worst}");
+        }
+    }
+}
+#[test]
+fn moving_knobs_sound_the_same_in_a_block_to_the_last_bit() {
+    for mode in MODES {
+        for amount in [0., 0.7] {
+            let settings: Vec<Settings> = (0..24_000)
+                .map(|t| {
+                    let mut s = with(amount, mode);
+                    let w = 0.5 + 0.5 * (t as f32 * 0.0007).sin();
+                    s.tone = 400. + 9000. * w;
+                    match t / 6000 {
+                        1 => s.curve = w,
+                        2 => s.interact.second.time = w,
+                        3 => s.interact.amount = amount * w,
+                        _ => s.gain *= w,
+                    }
+                    s
+                })
+                .collect();
+            let mut e = [Engine::new(48000.), Engine::new(48000.)];
+            for e in &mut e {
+                for note in [38, 50, 57, 65, 74] {
+                    e.note_on(0, note, 0.8);
+                }
+            }
+            let mut block = vec![[0f32; 2]; settings.len()];
+            for (n, (settings, block)) in settings.chunks(50).zip(block.chunks_mut(50)).enumerate()
+            {
+                if n == 300 {
+                    e[0].note_off(0, 57);
+                }
+                e[0].render_moving(settings, block);
+            }
+            for (t, (s, x)) in settings.iter().zip(&block).enumerate() {
+                if t == 15_000 {
+                    e[1].note_off(0, 57);
+                }
+                let y = e[1].sample(s);
+                assert_eq!(
+                    x.map(f32::to_bits),
+                    y.map(f32::to_bits),
+                    "{mode:?} {amount} {t}"
+                );
             }
         }
     }

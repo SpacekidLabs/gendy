@@ -7,3 +7,4 @@ reverb bec1fc0
 delay f6b99d4
 ALIAS change (2026-12-17): diode/src/engine.rs set_trim, the auto-gain glide from odd-diode 951d9b3 (ODD DIODE 0.0.3); fx.rs calls it. Checked: odd-diode's other changes since a2edc25 are MULTI's own speed-ups/auto-gain (already here) or its own controls.
 phaser 18abf42 (copied from MULTI 234b730 / 0.0.38 on 2026-12-18, where PHASER is the fifth free effect)
+GENDY change (2026-12-26): a speed pass, the sound is the same bit for bit. reverb: SPRING A/B in their own file (spring.rs), the lines' lengths four at a time, tables only rebuilt for what moved; diode, delay: the same for the diode tables; chorus, phaser: oscillators and stages side by side. All but the diode have an `idle` that keeps only what moves in silence going; fx.rs uses it once an effect is silent.

@@ -3,9 +3,9 @@
 //! delay and the reverb are simplified from how their modes work, on a time axis that the main knob
 //! stretches, so that both its ends stay readable.
 use crate::{
-    editor::{BG, GRID, INK, PANEL},
     fx::{Setting, NOTES, PHASER},
-    fx_page::{dim, multi_fill},
+    fx_page::dim,
+    theme::t,
     visuals::{area, Sweep},
 };
 use eng_diode::diode::{harmonics, Clipper, Kind, Side};
@@ -219,10 +219,10 @@ fn tail(s: &Setting, decay: f32, pre: f32) -> (Line, Line) {
 
 /// Effect `fx` at the setting `s`, dimmed while it's off. `knobs` is where its knobs are, 0..1.
 pub(crate) fn show(ui: &Ui, r: Rect, fx: usize, s: &Setting, knobs: [f32; 4], sweep: &Sweep) {
-    let ink = dim(INK, s.on);
-    ui.painter().rect_filled(r, 10, dim(BG, s.on));
+    let (ink, round) = (dim(t().drawn, s.on), t().round(10));
+    ui.painter().rect_filled(r, round, dim(t().screen, s.on));
     let plot = r.shrink2(vec2(11., 10.));
-    let paper = Stroke::new(0.7, dim(GRID, s.on));
+    let paper = Stroke::new(0.7, dim(t().grid, s.on));
     for i in 0..=4 {
         let x = plot.left() + plot.width() * i as f32 / 4.;
         ui.painter().vline(x, plot.y_range(), paper);
@@ -231,7 +231,7 @@ pub(crate) fn show(ui: &Ui, r: Rect, fx: usize, s: &Setting, knobs: [f32; 4], sw
         let y = plot.top() + plot.height() * i as f32 / 2.;
         ui.painter().hline(plot.x_range(), y, paper);
     }
-    let colour = dim(multi_fill(fx), s.on);
+    let colour = dim(t().strip_picture(fx), s.on);
     let fill = colour.gamma_multiply(0.45);
     let place = |line: Line| -> Vec<Pos2> {
         line.into_iter()
@@ -280,7 +280,7 @@ pub(crate) fn show(ui: &Ui, r: Rect, fx: usize, s: &Setting, knobs: [f32; 4], sw
                 ui.painter()
                     .rect_stroke(bar, 1, Stroke::new(1.3, ink), StrokeKind::Inside);
             };
-            bar(0.025, 1., 1., dim(PANEL, s.on));
+            bar(0.025, 1., 1., dim(t().idle, s.on));
             let long = (gap(s) * plot.width() * 0.62).max(7.);
             for echo in echoes(s) {
                 for (side, (at, level)) in echo.at.into_iter().zip(echo.level).enumerate() {
@@ -326,8 +326,10 @@ pub(crate) fn show(ui: &Ui, r: Rect, fx: usize, s: &Setting, knobs: [f32; 4], sw
             ui.painter().vline(x, plot.y_range(), Stroke::new(2.4, ink));
         }
     }
-    ui.painter()
-        .rect_stroke(r, 10, Stroke::new(1.8, ink), StrokeKind::Inside);
+    if t().outline > 0. {
+        let edge = Stroke::new(1.8 * t().outline / 2., dim(t().line, s.on));
+        ui.painter().rect_stroke(r, round, edge, StrokeKind::Inside);
+    }
 }
 
 #[cfg(test)]

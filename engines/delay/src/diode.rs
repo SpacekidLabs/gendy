@@ -47,6 +47,12 @@ pub struct Pair {
     pub drive: f32,
 }
 
+impl Pair {
+    fn norm(&self) -> f32 {
+        1. / (self.up.knee() + self.down.knee())
+    }
+}
+
 /// BBD: soft germanium on both sides (round 5, 55).
 pub const SOFT: Pair = Pair {
     up: Kind::Germanium,
@@ -167,13 +173,34 @@ impl Oversampler {
     }
 
     fn down(&mut self, x: &[f32; OS]) -> f32 {
+        let (h, d) = self.push_down(x);
+        h.iter().zip(d).map(|(a, b)| a * b).sum()
+    }
+
+    /// Two channels' `down` side by side: each one's sum in the same order as on its own.
+    fn down2(pair: [&mut Self; 2], x: &[[f32; OS]; 2]) -> [f32; 2] {
+        let [a, b] = pair;
+        let ((h, a), (_, b)) = (a.push_down(&x[0]), b.push_down(&x[1]));
+        let mut sums = [0f32; 2];
+        for ((h, a), b) in h.iter().zip(a).zip(b) {
+            sums[0] += h * a;
+            sums[1] += h * b;
+        }
+        sums
+    }
+
+    fn push_down(&mut self, x: &[f32; OS]) -> (&[f32; TAPS], &[f32; TAPS]) {
         for &v in x {
-            self.down_pos = (self.down_pos + TAPS - 1) % TAPS;
+            self.down_pos = if self.down_pos == 0 {
+                TAPS - 1
+            } else {
+                self.down_pos - 1
+            };
             self.down[self.down_pos] = v;
             self.down[self.down_pos + TAPS] = v;
         }
         let d = &self.down[self.down_pos..self.down_pos + TAPS];
-        self.h.iter().zip(d).map(|(a, b)| a * b).sum()
+        (&self.h, d.try_into().unwrap())
     }
 }
 
@@ -184,6 +211,8 @@ const STEPS: usize = 8;
 #[derive(Clone, Copy, Debug)]
 pub struct Calibration {
     pub pair: Pair,
+    /// Brings the two knees to about 1.
+    norm: f32,
     gain: [f32; STEPS + 1],
 }
 
@@ -208,7 +237,11 @@ impl Calibration {
             *g = (a / b.max(1e-20)).sqrt();
         }
         gain[0] = gain[1];
-        Self { pair, gain }
+        Self {
+            pair,
+            norm: pair.norm(),
+            gain,
+        }
     }
 
     fn make_up(&self, amount: f32) -> f32 {
@@ -272,20 +305,20 @@ impl Stage {
 
     /// The circuit alone, scaled by the two knees (no make-up, no DC block).
     fn raw(&mut self, x: f32, p: &Pair, drive: f32, dt: f32) -> f32 {
-        let norm = 1. / (p.up.knee() + p.down.knee());
-        let hi = self.os.up(x);
-        let mut out = [0.; OS];
-        for (o, &v) in out.iter_mut().zip(hi.iter()) {
-            *o = self.clip.process(v * drive * 0.5, p, dt) * norm;
-        }
-        self.os.down(&out)
+        let hot = self.hot(x, p, p.norm(), drive, dt);
+        self.os.down(&hot)
+    }
+
+    /// Up and through the diodes.
+    fn hot(&mut self, x: f32, p: &Pair, norm: f32, drive: f32, dt: f32) -> [f32; OS] {
+        self.os
+            .up(x)
+            .map(|v| self.clip.process(v * drive * 0.5, p, dt) * norm)
     }
 
     /// `amount` = the Diode control, 0..1. At 0 it is the clean repeat, LATENCY samples late.
     pub fn run(&mut self, x: f32, cal: &Calibration, amount: f32, sr: f32, dc_r: f32) -> f32 {
-        let clean = self.late[self.pos];
-        self.late[self.pos] = x;
-        self.pos = (self.pos + 1) % LATENCY;
+        let clean = self.clean(x);
         if amount <= 0. {
             // Off: the clean repeat only. The circuit's state is let go so it starts fresh.
             if self.clip.v != 0. || self.dc_y != 0. {
@@ -296,12 +329,51 @@ impl Stage {
             }
             return clean;
         }
-        let w = self.raw(
-            x,
-            &cal.pair,
-            drive_for(cal.pair, amount),
-            1. / (sr * OS as f32),
-        ) * cal.make_up(amount);
+        let dt = 1. / (sr * OS as f32);
+        let hot = self.hot(x, &cal.pair, cal.norm, drive_for(cal.pair, amount), dt);
+        let w = self.os.down(&hot) * cal.make_up(amount);
+        self.finish(w, clean, amount, dc_r)
+    }
+
+    /// Two channels at once, each exactly as `run` does it.
+    pub fn run2(
+        pair: [&mut Self; 2],
+        x: [f32; 2],
+        cal: &Calibration,
+        amount: f32,
+        sr: f32,
+        dc_r: f32,
+    ) -> [f32; 2] {
+        let [a, b] = pair;
+        if amount <= 0. {
+            return [
+                a.run(x[0], cal, amount, sr, dc_r),
+                b.run(x[1], cal, amount, sr, dc_r),
+            ];
+        }
+        let clean = [a.clean(x[0]), b.clean(x[1])];
+        let (drive, dt) = (drive_for(cal.pair, amount), 1. / (sr * OS as f32));
+        let hot = [
+            a.hot(x[0], &cal.pair, cal.norm, drive, dt),
+            b.hot(x[1], &cal.pair, cal.norm, drive, dt),
+        ];
+        let w = Oversampler::down2([&mut a.os, &mut b.os], &hot);
+        let gain = cal.make_up(amount);
+        [
+            a.finish(w[0] * gain, clean[0], amount, dc_r),
+            b.finish(w[1] * gain, clean[1], amount, dc_r),
+        ]
+    }
+
+    /// The clean path, LATENCY samples late.
+    fn clean(&mut self, x: f32) -> f32 {
+        let clean = self.late[self.pos];
+        self.late[self.pos] = x;
+        self.pos = (self.pos + 1) % LATENCY;
+        clean
+    }
+
+    fn finish(&mut self, w: f32, clean: f32, amount: f32, dc_r: f32) -> f32 {
         // DC block (the lopsided pair leaves some).
         let b = w - self.dc_x + dc_r * self.dc_y;
         self.dc_x = w;

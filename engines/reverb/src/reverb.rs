@@ -13,10 +13,11 @@
 //! Everything is allocated in `new`; `process` never allocates.
 
 use crate::dsp::{Biquad, Kind, Rng};
+use crate::spring::Spring;
 use std::f32::consts::TAU;
 
 /// The sample rate the ear-test numbers were made at.
-const REF_SR: f32 = 48_000.;
+pub(crate) const REF_SR: f32 = 48_000.;
 
 // ---------------------------------------------------------------- building blocks
 
@@ -53,14 +54,23 @@ impl Delay {
     pub fn tap(&self, d: usize) -> f32 {
         self.buf[self.w.wrapping_sub(d) & self.mask]
     }
+    /// `tap` as it will be after `ahead` more pushes (`d` > `ahead`).
+    #[inline]
+    pub fn tap_ahead(&self, ahead: usize, d: usize) -> f32 {
+        self.buf[(self.w + ahead).wrapping_sub(d) & self.mask]
+    }
     /// Linear interpolation between taps.
     #[inline]
     pub fn frac(&self, d: f32) -> f32 {
+        self.frac_ahead(0, d)
+    }
+    #[inline]
+    pub fn frac_ahead(&self, ahead: usize, d: f32) -> f32 {
         let d = d.clamp(1., (self.mask - 2) as f32);
         let i = d as usize;
         let f = d - i as f32;
-        let a = self.tap(i);
-        a + (self.tap(i + 1) - a) * f
+        let a = self.tap_ahead(ahead, i);
+        a + (self.tap_ahead(ahead, i + 1) - a) * f
     }
 }
 
@@ -282,7 +292,7 @@ impl Polish {
 
 /// Exact Padé [7/6] tanh: max error < 2e-7 on the entire real line.
 #[inline(always)]
-fn fast_tanh(x: f32) -> f32 {
+pub(crate) fn fast_tanh(x: f32) -> f32 {
     let x2 = x * x;
     if x2 > 24.7 {
         return x.signum();
@@ -437,6 +447,30 @@ impl Fdn {
             self.osc2_s[i] /= m2;
         }
         self.breath_osc.renorm();
+    }
+
+    /// `len` samples of silence through silent lines: only the modulation moves on.
+    fn idle(&mut self, len: usize) {
+        if self.breath != 0. {
+            for _ in 0..len {
+                self.breath_osc.next();
+            }
+        }
+        for (c, s, dc, ds) in [
+            (&mut self.osc_c, &mut self.osc_s, &self.osc_dc, &self.osc_ds),
+            (
+                &mut self.osc2_c,
+                &mut self.osc2_s,
+                &self.osc2_dc,
+                &self.osc2_ds,
+            ),
+        ] {
+            for _ in 0..len {
+                for i in 0..MAX_LINES {
+                    (c[i], s[i]) = (c[i] * dc[i] - s[i] * ds[i], s[i] * dc[i] + c[i] * ds[i]);
+                }
+            }
+        }
     }
 
     /// `rt60` seconds, `damp_hz` the tail's top end, chorus `mod_hz`, breathing `breath_hz`.
@@ -647,20 +681,38 @@ impl Fdn {
 
         let mut v_blk = [[0f32; BLK]; N];
 
-        let breathing = self.breath != 0.;
-        let sz = self.size;
+        // How long every line is: they turn on their own, so four of them side by side.
+        let mut lengths = [[[0f32; 4]; BLK]; 4];
+        for (group, lengths) in lengths[..N / 4].iter_mut().enumerate() {
+            let four = |from: &[f32]| -> [f32; 4] { std::array::from_fn(|k| from[group * 4 + k]) };
+            let base = four(&self.base);
+            let (dc1, ds1) = (four(&self.osc_dc), four(&self.osc_ds));
+            let (dc2, ds2) = (four(&self.osc2_dc), four(&self.osc2_ds));
+            let (mut c1, mut s1) = (four(&self.osc_c), four(&self.osc_s));
+            let (mut c2, mut s2) = (four(&self.osc2_c), four(&self.osc2_s));
+            for (lengths, sc) in lengths[..len].iter_mut().zip(&sc_blk) {
+                for k in 0..4 {
+                    lengths[k] = (base[k] * sc + m1 * s1[k] + m2 * s2[k]).clamp(1., lmax);
+                }
+                let (was_c1, was_c2) = (c1, c2);
+                for k in 0..4 {
+                    c1[k] = was_c1[k] * dc1[k] - s1[k] * ds1[k];
+                    c2[k] = was_c2[k] * dc2[k] - s2[k] * ds2[k];
+                }
+                for k in 0..4 {
+                    s1[k] = s1[k] * dc1[k] + was_c1[k] * ds1[k];
+                    s2[k] = s2[k] * dc2[k] + was_c2[k] * ds2[k];
+                }
+            }
+            for k in 0..4 {
+                self.osc_c[group * 4 + k] = c1[k];
+                self.osc_s[group * 4 + k] = s1[k];
+                self.osc2_c[group * 4 + k] = c2[k];
+                self.osc2_s[group * 4 + k] = s2[k];
+            }
+        }
         // Line-major pass: each delay line and inner allpass streams sequentially through L1 cache.
         for i in 0..N {
-            let base = self.base[i];
-            let base_sz = base * sz;
-            let mut c1 = self.osc_c[i];
-            let mut s1 = self.osc_s[i];
-            let dc1 = self.osc_dc[i];
-            let ds1 = self.osc_ds[i];
-            let mut c2 = self.osc2_c[i];
-            let mut s2 = self.osc2_s[i];
-            let dc2 = self.osc2_dc[i];
-            let ds2 = self.osc2_ds[i];
             let mut lp = self.lp[i];
             let mut lo = self.lo[i];
             let g = self.gain[i];
@@ -671,38 +723,13 @@ impl Fdn {
             let inner_row = &mut self.inner_buf[i * istride..(i + 1) * istride];
             let dst = &mut v_blk[i];
 
-            let mut d_arr = [0f32; BLK];
-            if breathing {
-                for t in 0..len {
-                    d_arr[t] = (base * sc_blk[t] + m1 * s1 + m2 * s2).clamp(1., lmax);
-                    let nc1 = c1 * dc1 - s1 * ds1;
-                    let ns1 = s1 * dc1 + c1 * ds1;
-                    c1 = nc1;
-                    s1 = ns1;
-                    let nc2 = c2 * dc2 - s2 * ds2;
-                    let ns2 = s2 * dc2 + c2 * ds2;
-                    c2 = nc2;
-                    s2 = ns2;
-                }
-            } else {
-                for t in 0..len {
-                    d_arr[t] = (base_sz + m1 * s1 + m2 * s2).clamp(1., lmax);
-                    let nc1 = c1 * dc1 - s1 * ds1;
-                    let ns1 = s1 * dc1 + c1 * ds1;
-                    c1 = nc1;
-                    s1 = ns1;
-                    let nc2 = c2 * dc2 - s2 * ds2;
-                    let ns2 = s2 * dc2 + c2 * ds2;
-                    c2 = nc2;
-                    s2 = ns2;
-                }
-            }
+            let lengths = &lengths[i / 4];
 
             let ir0 = iw.wrapping_sub(ilen) & imask;
             let inner_linear = dense && (iw + len <= istride) && (ir0 + len <= istride);
 
             for t in 0..len {
-                let d = d_arr[t];
+                let d = lengths[t][i % 4];
                 let di = d as usize;
                 let f = d - di as f32;
                 let wt = lw + t;
@@ -739,10 +766,6 @@ impl Fdn {
                     y * g
                 };
             }
-            self.osc_c[i] = c1;
-            self.osc_s[i] = s1;
-            self.osc2_c[i] = c2;
-            self.osc2_s[i] = s2;
             self.lp[i] = lp;
             self.lo[i] = lo;
         }
@@ -990,150 +1013,6 @@ impl Early {
         for t in 0..len {
             out[t] = [o0[t], o1[t]];
         }
-    }
-}
-
-/// One spring: low chirps from `M_LF` stretched allpasses (a + z^-K)/(1 + a z^-K) in a loop,
-/// high chirps from first-order allpasses in a shorter, quieter loop.
-pub struct Spring {
-    k: usize,
-    m_lf: usize,
-    xs: Vec<f32>,
-    ys: Vec<f32>,
-    p: usize,
-    pub a_lf: f32,
-    lp: Biquad,
-    looped: Delay,
-    td: f32,
-    pub g_lf: f32,
-    st: Vec<f32>,
-    a_hf: f32,
-    loop2: Delay,
-    d2: usize,
-    g_hf: f32,
-    drift: f32,
-    wob: f32,
-    rng: Rng,
-    sr: f32,
-    fc: f32,
-    /// Fix soft_hf: a one-pole low-pass inside the high-chirp loop, and its mix.
-    hf_lp: f32,
-    hf_a: f32,
-    hf_mix: f32,
-    pub clean_in: bool,
-}
-
-impl Spring {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        sr: f32,
-        td: f32,
-        k: usize,
-        m_lf: usize,
-        a_hf: f32,
-        m_hf: usize,
-        g_hf: f32,
-        td_hf: f32,
-        fc: f32,
-        wob: f32,
-        seed: u32,
-    ) -> Self {
-        let k = ((k as f32 * sr / REF_SR).round() as usize).max(1);
-        let max = ((td * sr) + 60.) as usize;
-        Self {
-            k,
-            m_lf,
-            xs: vec![0.; m_lf * k],
-            ys: vec![0.; m_lf * k],
-            p: 0,
-            a_lf: -0.6,
-            lp: Biquad::new(Kind::Lp, sr, fc, 0.8, 0.),
-            looped: Delay::new(max),
-            td: td * sr,
-            g_lf: -0.75,
-            st: vec![0.; m_hf],
-            a_hf,
-            loop2: Delay::new((td_hf * sr) as usize + 4),
-            d2: ((td_hf * sr) as usize).max(1),
-            g_hf,
-            drift: 0.,
-            wob,
-            rng: Rng::new(seed),
-            sr,
-            fc,
-            hf_lp: 0.,
-            hf_a: 0.,
-            hf_mix: 0.12,
-            clean_in: false,
-        }
-    }
-    /// Fix soft_hf: damp the high-chirp loop (0 = as before) and set how loud it is.
-    pub fn set_hf(&mut self, damp_hz: Option<f32>, mix: f32) {
-        self.hf_a = damp_hz.map_or(0., |f| (-TAU * f / self.sr).exp());
-        self.hf_mix = mix;
-    }
-    pub fn reset(&mut self) {
-        self.hf_lp = 0.;
-        self.xs.fill(0.);
-        self.ys.fill(0.);
-        self.st.fill(0.);
-        self.looped.reset();
-        self.loop2.reset();
-        self.lp.reset();
-        self.drift = 0.;
-    }
-    /// The loop's top end, scaled from the spring's own `fc` by `tone` (1 = as in the ear test).
-    pub fn set_tone(&mut self, tone: f32) {
-        self.lp.set(
-            Kind::Lp,
-            self.sr,
-            (self.fc * tone).clamp(1_200., 9_000.),
-            0.8,
-            0.,
-        );
-    }
-    pub fn set_wobble(&mut self, wob: f32) {
-        self.wob = wob;
-    }
-    /// Loop gain for a tail of `rt60` seconds.
-    pub fn set_decay(&mut self, rt60: f32) {
-        self.g_lf = -(10f32.powf(-3. * self.td / (rt60.max(0.05) * self.sr))).min(0.9);
-    }
-    #[inline]
-    pub fn run(&mut self, x: f32) -> f32 {
-        self.drift = 0.9995 * self.drift + 0.0005 * self.rng.bipolar();
-        let fb = self
-            .looped
-            .frac(self.td + self.wob * self.drift * 40. * self.sr / REF_SR);
-        let mut v = if self.clean_in { x } else { fast_tanh(x * 1.2) } + self.g_lf * fb;
-        let a = self.a_lf;
-        let (k, p, m_lf) = (self.k, self.p, self.m_lf);
-        let base = p * m_lf;
-        let xs = &mut self.xs[base..base + m_lf];
-        let ys = &mut self.ys[base..base + m_lf];
-        for (x_slot, y_slot) in xs.iter_mut().zip(ys.iter_mut()) {
-            let y = a * v + *x_slot - a * *y_slot;
-            *x_slot = v;
-            *y_slot = y;
-            v = y;
-        }
-        self.p = if p + 1 == k { 0 } else { p + 1 };
-        let y = self.lp.run(v);
-        self.looped.push(y);
-        let mut fb2 = self.loop2.tap(self.d2);
-        if self.hf_a > 0. {
-            self.hf_lp = (1. - self.hf_a) * fb2 + self.hf_a * self.hf_lp;
-            fb2 = self.hf_lp;
-        }
-        let mut u = x + self.g_hf * fb2;
-        let ah = self.a_hf;
-        for st in self.st.iter_mut() {
-            let yk = ah * u + *st;
-            *st = u - ah * yk;
-            u = yk;
-        }
-        self.loop2.push(u);
-        fb + self.hf_mix * fb2
     }
 }
 
@@ -1583,34 +1462,59 @@ impl Springs {
             a.reset();
         }
     }
-    #[inline]
     fn run(&mut self, x: f32) -> [f32; 2] {
-        let o = if self.three {
-            let t = if self.spread {
+        let mut out = [[0.; 2]];
+        self.run_block(&[x], &mut out);
+        out[0]
+    }
+    fn idle(&mut self, len: usize) {
+        let tanks = if self.three && self.spread {
+            &mut self.spread_tanks
+        } else {
+            &mut self.tanks
+        };
+        for s in tanks {
+            (0..len).for_each(|_| s.wander());
+        }
+    }
+    /// At most `BLK` samples.
+    fn run_block(&mut self, inp: &[f32], out: &mut [[f32; 2]]) {
+        if self.three {
+            let tanks = if self.spread {
                 &mut self.spread_tanks
             } else {
                 &mut self.tanks
             };
-            let s: [f32; 3] = [t[0].run(x), t[1].run(x), t[2].run(x)];
-            [
-                s[0] + 0.7 * s[1] + 0.4 * s[2],
-                0.4 * s[0] + 0.7 * s[1] + s[2],
-            ]
+            let tanks: &mut [Spring; 3] = tanks.as_mut_slice().try_into().unwrap();
+            let mut s = [[0f32; BLK]; 3];
+            Spring::run_block(tanks, inp, &mut s);
+            for (t, o) in out.iter_mut().enumerate() {
+                *o = [
+                    s[0][t] + 0.7 * s[1][t] + 0.4 * s[2][t],
+                    0.4 * s[0][t] + 0.7 * s[1][t] + s[2][t],
+                ];
+            }
         } else {
-            [self.tanks[0].run(x), self.tanks[1].run(x)]
-        };
-        let mut o = [
-            self.out_lp[0].run(self.out_hp[0].run(o[0])),
-            self.out_lp[1].run(self.out_hp[1].run(o[1])),
-        ];
-        if self.dense && !self.fix.no_post {
-            for (c, v) in o.iter_mut().enumerate() {
-                for a in &mut self.post[c] {
-                    *v = a.run(*v);
+            let tanks: &mut [Spring; 2] = self.tanks.as_mut_slice().try_into().unwrap();
+            let mut s = [[0f32; BLK]; 2];
+            Spring::run_block(tanks, inp, &mut s);
+            for (t, o) in out.iter_mut().enumerate() {
+                *o = [s[0][t], s[1][t]];
+            }
+        }
+        for o in out.iter_mut() {
+            *o = [
+                self.out_lp[0].run(self.out_hp[0].run(o[0])),
+                self.out_lp[1].run(self.out_hp[1].run(o[1])),
+            ];
+            if self.dense && !self.fix.no_post {
+                for (c, v) in o.iter_mut().enumerate() {
+                    for a in &mut self.post[c] {
+                        *v = a.run(*v);
+                    }
                 }
             }
         }
-        o
     }
 }
 
@@ -1779,6 +1683,26 @@ impl Modes {
         }
     }
 
+    /// `len` samples of silence, once mode `m`'s tail has gone: only what moves by itself does.
+    pub fn idle(&mut self, m: Mode, len: usize) {
+        let room = |r: &mut Room| {
+            let tail = if r.smooth { &mut r.tail16 } else { &mut r.tail };
+            tail.idle(len);
+        };
+        match m {
+            Mode::Room => room(&mut self.room),
+            Mode::Hall => self.hall.tail.idle(len),
+            Mode::RoomHall => {
+                room(&mut self.rh_room);
+                self.rh_hall.tail.idle(len);
+            }
+            Mode::SpringA => self.spring_a.idle(len),
+            Mode::SpringB => self.spring_b.idle(len),
+            Mode::Bloom => self.bloom.tail.idle(len),
+            Mode::Moving => self.moving.tail.idle(len),
+        }
+    }
+
     /// One sample of mode `m`'s tail from the (pre-delayed, mono) input `x`.
     #[inline]
     pub fn run(&mut self, m: Mode, x: f32, drive: f32) -> [f32; 2] {
@@ -1913,16 +1837,14 @@ impl Modes {
             Mode::SpringA | Mode::SpringB => {
                 let g = 1. + 9. * drive * drive;
                 let inv_tg = 1. / fast_tanh(g);
+                let mut xd = [0f32; BLK];
+                for (xd, x) in xd.iter_mut().zip(inp) {
+                    *xd = fast_tanh(x * g) * inv_tg;
+                }
                 if m == Mode::SpringA {
-                    for t in 0..len {
-                        let xd = fast_tanh(inp[t] * g) * inv_tg;
-                        out[t] = self.spring_a.run(xd);
-                    }
+                    self.spring_a.run_block(&xd[..len], out);
                 } else {
-                    for t in 0..len {
-                        let xd = fast_tanh(inp[t] * g) * inv_tg;
-                        out[t] = self.spring_b.run(xd);
-                    }
+                    self.spring_b.run_block(&xd[..len], out);
                 }
             }
         }

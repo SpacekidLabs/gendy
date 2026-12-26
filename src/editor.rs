@@ -1,50 +1,37 @@
 use crate::update_check::{BannerStyle, UpdateCheck};
 use crate::{
-    browser::Browser, detail, fx_page, mod_page, play, sound::set as change, GendyParams, Limits,
-    Probability, Shared,
+    browser::Browser,
+    detail, fx_page, mod_page, play,
+    sound::set as change,
+    theme::{self, t, THEMES},
+    window_size, GendyParams, Limits, Probability, Shared,
 };
+use gendy_dsp::VOICES;
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui::*, EguiState};
 use std::{
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
-// Pastel instrument surfaces, with a single dark ink for outlines and labels.
-pub(crate) const BG: Color32 = Color32::from_rgb(251, 247, 229);
-pub(crate) const PANEL: Color32 = Color32::from_rgb(230, 229, 235);
-pub(crate) const LINE: Color32 = Color32::from_rgb(24, 35, 42);
-pub(crate) const INK: Color32 = LINE;
-pub(crate) const MUTED: Color32 = Color32::from_rgb(65, 79, 85);
-pub(crate) const MINT: Color32 = Color32::from_rgb(166, 244, 183);
-pub(crate) const CORAL: Color32 = Color32::from_rgb(255, 165, 132);
-pub(crate) const BLUE: Color32 = Color32::from_rgb(125, 215, 247);
-pub(crate) const PINK: Color32 = Color32::from_rgb(247, 176, 216);
-pub(crate) const LILAC: Color32 = Color32::from_rgb(190, 175, 249);
-pub(crate) const YELLOW: Color32 = Color32::from_rgb(255, 231, 128);
-pub(crate) const GRID: Color32 = Color32::from_rgb(227, 225, 208);
-pub(crate) const GREEN: Color32 = Color32::from_rgb(70, 171, 104);
-/// The level meter's bars with no sound in them.
-const IDLE: Color32 = Color32::from_rgb(208, 208, 196);
-
 pub(crate) fn surface(ui: &Ui, rect: Rect, radius: u8, fill: Color32) {
+    let radius = t().round(radius);
     ui.painter().rect_filled(rect, radius, fill);
-    // A fine inset highlight gives the flat color a little enamel depth.
-    ui.painter().rect_stroke(
-        rect.shrink(2.),
-        radius.saturating_sub(2),
-        Stroke::new(1., Color32::from_white_alpha(90)),
-        StrokeKind::Inside,
-    );
-    ui.painter()
-        .rect_stroke(rect, radius, Stroke::new(2., LINE), StrokeKind::Inside);
+    theme::shine(ui.painter(), rect, radius);
+    theme::outline(ui.painter(), rect, radius, 2.);
+}
+/// A surface to press.
+pub(crate) fn raised(ui: &Ui, rect: Rect, radius: u8, fill: Color32) {
+    theme::shadow(ui.painter(), rect, t().round(radius), 0.5);
+    surface(ui, rect, radius, fill);
 }
 pub(crate) fn colored_card(ui: &Ui, rect: Rect, fill: Color32) {
+    theme::shadow(ui.painter(), rect, t().round(14), 1.);
     surface(ui, rect, 14, fill);
 }
-pub(crate) fn dotted_divider(ui: &Ui, x: f32, top: f32, bottom: f32) {
+pub(crate) fn dotted_divider(ui: &Ui, x: f32, top: f32, bottom: f32, colour: Color32) {
     let mut y = top;
     while y < bottom {
-        ui.painter().circle_filled(pos2(x, y), 0.65, MUTED);
+        ui.painter().circle_filled(pos2(x, y), 0.65, colour);
         y += 5.;
     }
 }
@@ -64,13 +51,13 @@ pub(crate) fn mono(ui: &Ui, pos: Pos2, label: impl ToString, size: f32, color: C
 pub(crate) fn tinted_button(ui: &mut Ui, rect: Rect, label: &str, fill: Color32) -> Response {
     let response = ui.interact(rect, ui.id().with(label), Sense::click());
     let fill = if response.is_pointer_button_down_on() {
-        MINT
+        t().chosen
     } else if response.hovered() {
         fill.gamma_multiply(0.95)
     } else {
         fill
     };
-    surface(ui, rect, 9, fill);
+    raised(ui, rect, 9, fill);
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -82,7 +69,7 @@ pub(crate) fn tinted_button(ui: &mut Ui, rect: Rect, label: &str, fill: Color32)
                 12.
             },
         ),
-        INK,
+        t().on(fill),
     );
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -103,15 +90,20 @@ pub(crate) fn icon_button(ui: &mut Ui, rect: Rect, enabled: bool, icon: Icon) ->
         .interact(rect, ui.id().with(id), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     // The icons share one box (see EditorView::header): only a soft fill shows the press.
+    let mut fill = t().switch;
     if response.is_pointer_button_down_on() {
-        ui.painter().rect_filled(rect.shrink(4.), 6, MINT);
+        fill = t().chosen;
     } else if response.hovered() && enabled {
-        ui.painter().rect_filled(rect.shrink(4.), 6, GRID);
+        fill = t().hover;
+    }
+    if fill != t().switch {
+        ui.painter()
+            .rect_filled(rect.shrink(4.), t().round(6), fill);
     }
     let col = if enabled {
-        INK
+        t().on(fill)
     } else {
-        INK.gamma_multiply(0.3)
+        t().on(fill).gamma_multiply(0.3)
     };
     let p = ui.painter();
     let c = rect.center();
@@ -177,63 +169,97 @@ pub(crate) fn icon_button(ui: &mut Ui, rect: Rect, enabled: bool, icon: Icon) ->
 }
 /// Choices joined in one bar. `now` is the chosen one; returns the one just clicked.
 fn segments(ui: &mut Ui, bar: Rect, labels: &[&str], now: usize) -> Option<usize> {
-    let mut picked = None;
-    let last = labels.len() - 1;
     let w = bar.width() / labels.len() as f32;
-    ui.painter().rect_filled(bar, 9, PANEL);
-    for (i, label) in labels.iter().enumerate() {
-        let r = Rect::from_min_size(
-            pos2(bar.left() + i as f32 * w, bar.top()),
-            vec2(w, bar.height()),
-        );
+    let hint = |label| match label {
+        "MONO" => "Last-note priority with legato and glide. The drone remains independent.",
+        _ => "",
+    };
+    let cells: Vec<_> = labels
+        .iter()
+        .map(|label| (*label, hint(label), w))
+        .collect();
+    joined(ui, bar, &cells, now)
+}
+/// Joined buttons, each as wide as its word needs.
+pub(crate) fn segments_to_fit(
+    ui: &mut Ui,
+    bar: Rect,
+    labels: &[(&str, &str)],
+    now: usize,
+) -> Option<usize> {
+    let font = FontId::proportional(12.);
+    let width = |label: &str| {
+        let word = ui
+            .painter()
+            .layout_no_wrap(label.into(), font.clone(), t().ink);
+        word.size().x
+    };
+    let words: Vec<f32> = labels.iter().map(|(label, _)| width(label)).collect();
+    let room = (bar.width() - words.iter().sum::<f32>()) / labels.len() as f32;
+    let cells: Vec<_> = labels
+        .iter()
+        .zip(words)
+        .map(|((label, hint), word)| (*label, *hint, word + room))
+        .collect();
+    joined(ui, bar, &cells, now)
+}
+/// Label, hint and width of every button.
+fn joined(ui: &mut Ui, bar: Rect, cells: &[(&str, &str, f32)], now: usize) -> Option<usize> {
+    let mut picked = None;
+    let last = cells.len() - 1;
+    let mut left_edge = bar.left();
+    let round = t().round(9);
+    theme::shadow(ui.painter(), bar, round, 0.5);
+    ui.painter().rect_filled(bar, round, t().switch);
+    let mut edges = Vec::with_capacity(last);
+    for (i, &(label, hint, w)) in cells.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(left_edge, bar.top()), vec2(w, bar.height()));
+        left_edge += w;
+        if i < last {
+            edges.push(left_edge);
+        }
         let mut response = ui
             .interact(r, ui.id().with("segment").with(label), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        if *label == "MONO" {
-            response = response.on_hover_text(
-                "Last-note priority with legato and glide. The drone remains independent.",
-            );
+        if !hint.is_empty() {
+            response = response.on_hover_text(hint);
         }
-        let (left, right) = (if i == 0 { 9 } else { 0 }, if i == last { 9 } else { 0 });
+        let left = if i == 0 { round } else { 0 };
+        let right = if i == last { round } else { 0 };
         let corners = CornerRadius {
             nw: left,
             sw: left,
             ne: right,
             se: right,
         };
+        let mut fill = t().switch;
         if i == now || response.is_pointer_button_down_on() {
-            ui.painter().rect_filled(r, corners, MINT);
+            fill = t().chosen;
+            ui.painter().rect_filled(r, corners, fill);
         } else if response.hovered() {
             ui.painter()
-                .rect_filled(r, corners, PANEL.gamma_multiply(0.94));
+                .rect_filled(r, corners, t().switch.gamma_multiply(0.94));
         }
         ui.painter().text(
             r.center(),
             Align2::CENTER_CENTER,
             label,
             FontId::proportional(12.),
-            INK,
+            t().on(fill),
         );
         if response.clicked() {
             picked = Some(i);
         }
     }
     // Subtle inset highlight + crisp dividers + outer ink border.
-    ui.painter().rect_stroke(
-        bar.shrink(2.),
-        7,
-        Stroke::new(1., Color32::from_white_alpha(90)),
-        StrokeKind::Inside,
-    );
-    for i in 1..labels.len() {
-        let x = bar.left() + i as f32 * w;
+    theme::shine(ui.painter(), bar, round);
+    for x in edges {
         ui.painter().line_segment(
             [pos2(x, bar.top() + 1.), pos2(x, bar.bottom() - 1.)],
-            Stroke::new(1.5, LINE),
+            theme::divider(),
         );
     }
-    ui.painter()
-        .rect_stroke(bar, 9, Stroke::new(2., LINE), StrokeKind::Inside);
+    theme::outline(ui.painter(), bar, round, 2.);
     picked
 }
 /// A lamp and a word at the right end of a panel's title row.
@@ -243,13 +269,14 @@ pub(crate) fn status(ui: &Ui, right: Pos2, label: &str, on: bool) {
         Align2::RIGHT_CENTER,
         label,
         FontId::monospace(10.),
-        INK,
+        t().ink,
     );
     let at = pos2(text.left() - 9., right.y);
     if on {
-        ui.painter().circle_filled(at, 3.6, GREEN);
+        ui.painter().circle_filled(at, 3.6, t().lamp);
     }
-    ui.painter().circle_stroke(at, 3.6, Stroke::new(1.2, INK));
+    ui.painter()
+        .circle_stroke(at, 3.6, Stroke::new(1.2, t().ink));
 }
 /// Dragging and scrolling a control whose middle is `center`.
 pub(crate) fn drag_value<P: Param>(
@@ -321,59 +348,29 @@ pub(crate) fn knob<P: Param>(
         change(setter, p, p.default_plain_value());
     }
     let v = p.unmodulated_normalized_value();
-    let start = std::f32::consts::PI * 0.75;
-    let sweep = std::f32::consts::PI * 1.5;
-    let arc = |amount: f32, radius: f32| -> Vec<Pos2> {
-        (0..=48)
-            .map(|i| {
-                let a = start + sweep * amount * i as f32 / 48.;
-                center + vec2(a.cos(), a.sin()) * radius
-            })
-            .collect()
+    let shape = theme::KnobShape {
+        radius: 27.,
+        ticks: (34., 30, 0.95),
+        arc: (32., 48, 4.5, 2.5),
+        edge: 2.,
+        pointer: (15., 23., 3.5),
     };
-    for i in 0..=30 {
-        let a = start + sweep * i as f32 / 30.;
-        ui.painter()
-            .circle_filled(center + vec2(a.cos(), a.sin()) * 34., 0.95, INK);
-    }
-    ui.painter()
-        .add(Shape::line(arc(v.max(0.001), 32.), Stroke::new(4.5, INK)));
-    ui.painter()
-        .add(Shape::line(arc(v.max(0.001), 32.), Stroke::new(2.5, color)));
-    ui.painter()
-        .circle_filled(center + vec2(1., 2.), 27., Color32::from_black_alpha(28));
-    ui.painter().circle_filled(center, 27., PANEL);
-    ui.painter().circle_stroke(
-        center - vec2(0.5, 0.5),
-        25.,
-        Stroke::new(1., Color32::from_white_alpha(150)),
-    );
-    ui.painter()
-        .circle_stroke(center, 27., Stroke::new(2., INK));
-    let a = start + sweep * v;
-    let direction = vec2(a.cos(), a.sin());
-    ui.painter().line_segment(
-        [center + direction * 15., center + direction * 23.],
-        Stroke::new(3.5, INK),
-    );
+    theme::knob(ui.painter(), center, &shape, v, color, (true, |c| c));
     ui.painter().text(
         center + vec2(0., 41.),
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(12.),
-        INK,
+        t().ink,
     );
     let value_rect = Rect::from_center_size(center + vec2(0., 61.), vec2(77., 23.));
-    ui.painter()
-        .rect_filled(value_rect, 7, Color32::from_rgb(229, 255, 225));
-    ui.painter()
-        .rect_stroke(value_rect, 7, Stroke::new(1.2, GREEN), StrokeKind::Inside);
+    theme::value_box(ui.painter(), value_rect, t().value, t().value_line);
     ui.painter().text(
         value_rect.center(),
         Align2::CENTER_CENTER,
         p.normalized_value_to_string(v, true),
         FontId::monospace(11.),
-        INK,
+        t().on(t().value),
     );
     response.on_hover_text(format!(
         "{hint}\nDrag or scroll to adjust · Shift for precision · Double-click to reset"
@@ -399,7 +396,7 @@ pub(crate) struct Page<'a> {
 }
 impl Page<'_> {
     pub fn title(&self, ui: &Ui, x: f32, y: f32, label: &str) {
-        mono(ui, self.grid.at(x, y), label, 12., INK);
+        mono(ui, self.grid.at(x, y), label, 12., t().ink);
     }
     pub fn knob<P: Param>(
         &self,
@@ -422,7 +419,7 @@ impl Page<'_> {
         off: Color32,
         hint: &str,
     ) {
-        let fill = if p.value() { MINT } else { off };
+        let fill = if p.value() { t().chosen } else { off };
         if tinted_button(ui, r, label, fill)
             .on_hover_text(hint)
             .clicked()
@@ -441,7 +438,11 @@ impl Page<'_> {
         let w = (r.width() - 5. * (values.len() - 1) as f32) / values.len() as f32;
         for (i, (value, label, hint)) in values.iter().enumerate() {
             let r = Rect::from_min_size(r.min + vec2(i as f32 * (w + 5.), 0.), vec2(w, r.height()));
-            let fill = if p.value() == *value { MINT } else { BG };
+            let fill = if p.value() == *value {
+                t().chosen
+            } else {
+                t().button
+            };
             if tinted_button(ui, r, label, fill)
                 .on_hover_text(*hint)
                 .clicked()
@@ -506,18 +507,24 @@ pub enum Tab {
 pub struct EditorView {
     pub tab: Tab,
     pub resetting: bool,
+    /// The theme the window's menus and dialogs have now.
+    dressed: usize,
+    /// The menu of themes is open.
+    themes: bool,
     browser: Browser,
     modulation: mod_page::State,
     fx: fx_page::State,
+    /// The size the corner asked the host for in the last picture.
+    asked: Option<(u32, u32)>,
 }
 impl EditorView {
     fn header(&mut self, ui: &mut Ui, page: &Page) {
         let g = page.grid;
-        colored_card(ui, g.rect(10., 10., 980., 60.), BLUE);
+        colored_card(ui, g.rect(10., 10., 980., 60.), t().panels.header);
         // Offset ink lettering echoes the reference's dimensional wordmark.
         let word = g.at(28., 12.);
         for offset in [vec2(3., 5.), vec2(-1., 0.), vec2(1., 0.), vec2(0., -1.)] {
-            text(ui, word + offset, "GENDY", 41., INK);
+            text(ui, word + offset, "GENDY", 41., t().word_shadow);
         }
         for offset in [
             Vec2::ZERO,
@@ -526,21 +533,30 @@ impl EditorView {
             vec2(0., -0.6),
             vec2(0., 0.6),
         ] {
-            text(ui, word + offset, "GENDY", 41., BG);
+            text(ui, word + offset, "GENDY", 41., t().word);
         }
         // A hairline, then the SpaceKidLabs logo in ink (logo round pick A).
         let word_end = 28.
             + ui.painter()
-                .layout_no_wrap("GENDY".into(), FontId::proportional(41.), INK)
+                .layout_no_wrap("GENDY".into(), FontId::proportional(41.), t().ink)
                 .size()
                 .x
             + 3.;
         let (cy, rule_x) = (40., word_end + 14.);
         ui.painter().line_segment(
             [g.at(rule_x, cy - 16.), g.at(rule_x, cy + 16.)],
-            Stroke::new(1., INK.gamma_multiply(0.45)),
+            Stroke::new(1., t().ink.gamma_multiply(0.45)),
         );
-        spacekidlabs(ui, g.at(rule_x + 11., cy), 0.38, INK);
+        spacekidlabs(ui, g.at(rule_x + 11., cy), 0.38, t().ink);
+        // A click on the name: the themes.
+        let name = g.rect(24., 14., word_end - 20., 52.);
+        let response = ui
+            .interact(name, ui.id().with("themes"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Themes");
+        if response.clicked() {
+            self.themes = !self.themes;
+        }
         // ◀ preset ▶ in one box, then Save / Random / Back in one box (top bar round A).
         self.browser.menu(
             ui,
@@ -550,11 +566,11 @@ impl EditorView {
             g.rect(490., 24., 334., 32.),
         );
         let icons = g.rect(840., 24., 132., 32.);
-        surface(ui, icons, 9, PANEL);
+        raised(ui, icons, 9, t().switch);
         for x in [884., 928.] {
             ui.painter().line_segment(
                 [g.at(x, 30.), g.at(x, 50.)],
-                Stroke::new(1.2, INK.gamma_multiply(0.35)),
+                Stroke::new(1.2, t().on(t().switch).gamma_multiply(0.35)),
             );
         }
         self.browser
@@ -580,9 +596,15 @@ impl EditorView {
             self.tab = tabs[i];
         }
 
-        dotted_divider(ui, g.at(364., 0.).x, g.at(0., 80.).y, g.at(0., 112.).y);
+        dotted_divider(
+            ui,
+            g.at(364., 0.).x,
+            g.at(0., 80.).y,
+            g.at(0., 112.).y,
+            t().muted,
+        );
         let voices = g.rect(378., 80., 164., 32.);
-        if let Some(i) = segments(ui, voices, &["POLY / 8", "MONO"], p.mono.value() as usize) {
+        if let Some(i) = segments(ui, voices, &["POLY / 16", "MONO"], p.mono.value() as usize) {
             change(setter, &p.mono, i == 1);
         }
         page.switch(
@@ -590,7 +612,7 @@ impl EditorView {
             g.rect(552., 80., 84., 32.),
             &p.mts_esp,
             "MTS-ESP",
-            PANEL,
+            t().switch,
             "Follow the MTS-ESP tuning master. Turn off for standard 12-tone equal temperament.",
         );
         let on = p.mts_esp.value();
@@ -600,11 +622,11 @@ impl EditorView {
             (_, true) => "WAITING",
             _ => "12-TET",
         };
+        let lamp = if connected { t().chosen } else { t().switch };
+        ui.painter().circle_filled(g.at(650., 96.), 4., lamp);
         ui.painter()
-            .circle_filled(g.at(650., 96.), 4., if connected { MINT } else { PANEL });
-        ui.painter()
-            .circle_stroke(g.at(650., 96.), 4., Stroke::new(1.2, INK));
-        mono(ui, g.at(660., 90.), status, 10., INK);
+            .circle_stroke(g.at(650., 96.), 4., Stroke::new(1.2, t().ink));
+        mono(ui, g.at(660., 90.), status, 10., t().ink);
         let drone = p.drone.value();
         let label = if drone {
             format!("DRONE  {}", note_name(p.drone_pitch.get().1 as i32))
@@ -618,11 +640,11 @@ impl EditorView {
                 g.rect(766., 80., 130., 32.),
                 &p.drone,
                 &label,
-                PANEL,
+                t().switch,
                 "Hold the last note played (C3 if none). Play over it freely: it keeps its pitch until you switch it off.",
             );
         });
-        if tinted_button(ui, g.rect(904., 80., 76., 32.), "PANIC", PINK).clicked() {
+        if tinted_button(ui, g.rect(904., 80., 76., 32.), "PANIC", t().panic).clicked() {
             change(setter, &p.drone, false);
             page.shared.panic.store(true, Ordering::Relaxed);
         }
@@ -631,29 +653,29 @@ impl EditorView {
 fn footer(ui: &Ui, page: &Page) {
     let g = page.grid;
     let voices = page.shared.voices.load(Ordering::Relaxed);
-    for i in 0..8 {
+    for i in 0..VOICES {
         let at = g.at(30. + i as f32 * 12., 675.);
-        if i < voices {
-            ui.painter().circle_filled(at, 3., GREEN);
+        if i < voices as usize {
+            ui.painter().circle_filled(at, 3., t().lamp);
         } else {
             ui.painter()
-                .circle_stroke(at, 3., Stroke::new(1.2, MUTED.gamma_multiply(0.7)));
+                .circle_stroke(at, 3., Stroke::new(1.2, t().muted.gamma_multiply(0.7)));
         }
     }
     mono(
         ui,
-        g.at(128., 669.),
-        format!("{voices} OF 8 VOICES"),
+        g.at(224., 669.),
+        format!("{voices} OF {VOICES} VOICES"),
         9.,
-        MUTED,
+        t().muted,
     );
     let peak = page.shared.peak.load(Ordering::Relaxed);
     let level = (20. * peak.max(0.000001).log10() + 60.) / 60.;
     for i in 0..24 {
         let fill = match i as f32 / 24. < level {
-            true if i > 20 => CORAL,
-            true => GREEN,
-            false => IDLE,
+            true if i > 20 => t().reset,
+            true => t().lamp,
+            false => t().unlit,
         };
         ui.painter()
             .rect_filled(g.rect(830. + i as f32 * 4., 670., 2., 9.), 1, fill);
@@ -663,7 +685,7 @@ fn footer(ui: &Ui, page: &Page) {
         g.at(938., 669.),
         concat!("v", env!("CARGO_PKG_VERSION")),
         9.,
-        MUTED,
+        t().muted,
     );
 }
 /// The SpaceKidLabs logo as in brand/logo.svg (as in ALIAS): the 3:2 Lissajous mark,
@@ -700,6 +722,124 @@ fn spacekidlabs(ui: &Ui, at: Pos2, s: f32, ink: Color32) -> f32 {
     }
     right
 }
+/// What became of an open menu.
+pub(crate) enum Choice {
+    Open,
+    Picked(usize),
+    Closed,
+}
+/// How a row of a menu shows its state.
+#[derive(Clone, Copy)]
+pub(crate) enum Mark {
+    /// One of several: filled if it's the one.
+    Chosen(bool),
+    /// On its own: a box with or without a tick.
+    Tick(bool),
+}
+/// A menu under `anchor`: names, each with a hint or "" (never a framework default popup).
+pub(crate) fn choose_from(
+    ui: &Ui,
+    id: &str,
+    anchor: Rect,
+    names: &[(&str, &str)],
+    now: usize,
+) -> Choice {
+    let rows = names.iter().enumerate();
+    let rows: Vec<_> = rows
+        .map(|(i, (name, hint))| (*name, *hint, Mark::Chosen(i == now)))
+        .collect();
+    menu(ui, id, anchor, anchor.width(), &rows)
+}
+/// The same with rows of both kinds, as wide as `width`.
+pub(crate) fn menu(
+    ui: &Ui,
+    id: &str,
+    anchor: Rect,
+    width: f32,
+    rows: &[(&str, &str, Mark)],
+) -> Choice {
+    let (row, pad) = (26., 6.);
+    let size = vec2(width, pad * 2. + row * rows.len() as f32);
+    let screen = ui.ctx().screen_rect().shrink(12.);
+    let x = anchor
+        .left()
+        .min(screen.right() - size.x)
+        .max(screen.left());
+    let y = (anchor.bottom() + 4.)
+        .min(screen.bottom() - size.y)
+        .max(screen.top());
+    let r = Rect::from_min_size(pos2(x, y), size);
+
+    let mut picked = None;
+    Area::new(Id::new(id))
+        .order(Order::Foreground)
+        .fixed_pos(r.min)
+        .show(ui.ctx(), |ui| {
+            let _ = ui.allocate_exact_size(r.size(), Sense::click());
+            let (painter, round) = (ui.painter(), t().round(10));
+            let shade = Color32::from_black_alpha(48);
+            painter.rect_filled(r.translate(vec2(3., 3.)), round, shade);
+            painter.rect_filled(r, round, t().button);
+            theme::outline(painter, r, round, 2.);
+
+            for (i, (name, hint, mark)) in rows.iter().enumerate() {
+                let rr = Rect::from_min_size(
+                    r.min + vec2(pad, pad + row * i as f32),
+                    vec2(size.x - pad * 2., row),
+                );
+                let mut response = ui
+                    .interact(rr, Id::new(id).with(i), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if !hint.is_empty() {
+                    response = response.on_hover_text(*hint);
+                }
+                let (painter, round) = (ui.painter(), t().round(7));
+                let mut fill = t().button;
+                if matches!(mark, Mark::Chosen(true)) {
+                    fill = t().chosen;
+                    painter.rect_filled(rr, round, fill);
+                    theme::outline(painter, rr, round, 1.4);
+                } else if response.hovered() {
+                    fill = t().hover;
+                    painter.rect_filled(rr, round, fill);
+                }
+                let mut x = rr.left() + 10.;
+                if let Mark::Tick(on) = mark {
+                    let (h, st) = (5.5, Stroke::new(1.4, t().on(fill)));
+                    let c = pos2(x + h, rr.center().y);
+                    let square = Rect::from_center_size(c, vec2(h, h) * 2.);
+                    painter.rect_stroke(square, t().round(2), st, StrokeKind::Inside);
+                    if *on {
+                        let tick = [vec2(-2.8, 0.2), vec2(-0.7, 2.4), vec2(3., -2.4)];
+                        let tick = tick.iter().map(|d| c + *d).collect();
+                        painter.add(Shape::line(tick, Stroke::new(1.6, t().on(fill))));
+                    }
+                    x += 2. * h + 8.;
+                }
+                painter.text(
+                    pos2(x, rr.center().y),
+                    Align2::LEFT_CENTER,
+                    name,
+                    FontId::monospace(11.),
+                    t().on(fill),
+                );
+                if response.clicked() {
+                    picked = Some(i);
+                }
+            }
+        });
+    let outside = ui.input(|i| {
+        i.pointer.any_click()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !r.contains(p) && !anchor.contains(p))
+    });
+    match picked {
+        Some(i) => Choice::Picked(i),
+        None if outside => Choice::Closed,
+        None => Choice::Open,
+    }
+}
 fn style(ctx: &Context) {
     // Space Mono, only for the SpaceKidLabs logo.
     let mut fonts = FontDefinitions::default();
@@ -714,30 +854,7 @@ fn style(ctx: &Context) {
         .insert(FontFamily::Name("mono".into()), vec!["mono".into()]);
     ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
-    style.visuals = Visuals::light();
-    style.visuals.override_text_color = Some(INK);
-    style.visuals.panel_fill = BG;
-    style.visuals.window_fill = BG;
-    style.visuals.window_stroke = Stroke::new(2., LINE);
-    style.visuals.widgets.inactive.bg_fill = BG;
-    style.visuals.widgets.hovered.bg_fill = BG;
-    style.visuals.widgets.active.bg_fill = MINT;
-    style.visuals.widgets.noninteractive.bg_fill = PANEL;
-    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., LINE);
     style.spacing.button_padding = vec2(10., 7.);
-    style.visuals.widgets.inactive.weak_bg_fill = BG;
-    for widget in [
-        &mut style.visuals.widgets.inactive,
-        &mut style.visuals.widgets.hovered,
-        &mut style.visuals.widgets.active,
-    ] {
-        widget.corner_radius = CornerRadius::same(8);
-        widget.bg_stroke = Stroke::new(1.5, LINE);
-    }
-    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.5, LINE);
-    style.visuals.widgets.hovered.weak_bg_fill = BG;
-    style.visuals.widgets.active.weak_bg_fill = MINT;
-    style.visuals.selection.bg_fill = MINT;
     style.spacing.item_spacing = vec2(8., 8.);
     // Room for the whole preset menu: a popup is never higher than this.
     style.spacing.default_area_size = vec2(600., 640.);
@@ -746,9 +863,18 @@ fn style(ctx: &Context) {
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 impl EditorView {
+    /// The theme for menus, dialogs and tooltips. The rest asks for it as it draws.
+    fn dress(&mut self, ctx: &Context) {
+        self.dressed = theme::index();
+        ctx.style_mut(|style| style.visuals = theme::visuals());
+    }
     fn show(&mut self, ctx: &Context, setter: &ParamSetter, p: &GendyParams, shared: &Shared) {
+        // Chosen here or in another window.
+        if self.dressed != theme::index() {
+            self.dress(ctx);
+        }
         CentralPanel::default()
-            .frame(Frame::NONE.fill(BG))
+            .frame(Frame::NONE.fill(t().ground))
             .show(ctx, |ui| {
                 let grid = Grid(ui.max_rect().min);
                 let page = Page {
@@ -757,20 +883,20 @@ impl EditorView {
                     setter,
                     grid,
                 };
-                // Cream graph paper ties the separate instrument panels together.
-                let line = Stroke::new(0.5, GRID);
-                for x in (12..990).step_by(18) {
+                // Graph paper ties the separate instrument panels together.
+                let line = Stroke::new(0.5, t().paper);
+                for x in (12..990).step_by(t().paper_step) {
                     ui.painter()
                         .line_segment([grid.at(x as f32, 12.), grid.at(x as f32, 688.)], line);
                 }
-                for y in (12..690).step_by(18) {
+                for y in (12..690).step_by(t().paper_step) {
                     ui.painter()
                         .line_segment([grid.at(12., y as f32), grid.at(988., y as f32)], line);
                 }
                 ui.painter().rect_stroke(
                     grid.rect(10., 10., 980., 680.),
-                    14,
-                    Stroke::new(1., LINE),
+                    t().round(14),
+                    Stroke::new(1., t().frame),
                     StrokeKind::Inside,
                 );
                 self.header(ui, &page);
@@ -782,6 +908,18 @@ impl EditorView {
                     Tab::Fx => fx_page::show(ui, &page, &mut self.fx),
                 }
                 footer(ui, &page);
+                if self.themes {
+                    let names = THEMES.each_ref().map(|t| (t.name, ""));
+                    let anchor = grid.rect(24., 14., 120., 48.);
+                    match choose_from(ui, "gendy-themes", anchor, &names, theme::index()) {
+                        Choice::Open => {}
+                        Choice::Closed => self.themes = false,
+                        Choice::Picked(i) => {
+                            theme::choose(i);
+                            self.themes = false;
+                        }
+                    }
+                }
             });
     }
 }
@@ -807,12 +945,14 @@ pub fn window_size_for(width: f32) -> (u32, u32) {
 /// because hosts answer a resize at different times and some (Live) keep the bottom edge
 /// rather than the top, so the pointer's place in the view would jump with every step.
 /// Only the horizontal drag counts; the 10:7 shape gives the height.
-fn resize_corner(ctx: &Context, state: &EguiState) {
+/// Returns the size that was asked for.
+fn resize_corner(ctx: &Context, state: &EguiState) -> Option<(u32, u32)> {
     let size = 18.;
     let screen = ctx.screen_rect();
     let corner = Rect::from_min_size(screen.max - vec2(size, size), vec2(size, size));
     // This frame's zoom (`zoom_factor()` may already hold the next frame's).
     let zoom = ctx.pixels_per_point() / ctx.native_pixels_per_point().unwrap_or(1.);
+    let mut asked = None;
     Area::new(Id::new("resize_corner"))
         .order(Order::Foreground)
         .fixed_pos(screen.min)
@@ -838,29 +978,31 @@ fn resize_corner(ctx: &Context, state: &EguiState) {
                 painter.rect_stroke(
                     outline.shrink(1.),
                     6,
-                    Stroke::new(2., INK),
+                    Stroke::new(2., t().ink),
                     StrokeKind::Inside,
                 );
                 let label = format!("{w} × {h}  ·  {:.0}%", zoom_for(w) * 100.);
                 let at = outline.max.min(screen.max) - vec2(28., 28.);
-                let text = painter.layout_no_wrap(label, FontId::monospace(13.), INK);
+                let ink = t().on(t().button);
+                let text = painter.layout_no_wrap(label, FontId::monospace(13.), ink);
                 let back = Rect::from_min_size(at - text.size(), text.size()).expand(6.);
-                painter.rect_filled(back, 6, BG);
-                painter.rect_stroke(back, 6, Stroke::new(1., INK), StrokeKind::Inside);
-                painter.galley(back.min + vec2(6., 6.), text, INK);
+                painter.rect_filled(back, 6, t().button);
+                painter.rect_stroke(back, 6, Stroke::new(1., ink), StrokeKind::Inside);
+                painter.galley(back.min + vec2(6., 6.), text, ink);
             }
             if response.drag_stopped() {
                 if let Some(wanted) = wanted.filter(|&w| w != state.size()) {
                     state.set_requested_size(wanted);
+                    asked = Some(wanted);
                 }
             }
             if response.hovered() || response.dragged() {
                 ctx.set_cursor_icon(CursorIcon::ResizeNwSe);
             }
             let color = if response.hovered() || response.dragged() {
-                INK
+                t().ink
             } else {
-                MUTED
+                t().muted
             };
             for i in 1..=3 {
                 let d = i as f32 * 4.;
@@ -870,6 +1012,7 @@ fn resize_corner(ctx: &Context, state: &EguiState) {
                 );
             }
         });
+    asked
 }
 pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
     let window = p.editor_state.clone();
@@ -879,7 +1022,11 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
             EditorView::default(),
             UpdateCheck::new("gendy", "GENDY", env!("CARGO_PKG_VERSION")),
         ),
-        |ctx, _| style(ctx),
+        |ctx, (view, _)| {
+            theme::use_last_choice();
+            style(ctx);
+            view.dress(ctx);
+        },
         move |ctx, setter, (view, update)| {
             ctx.request_repaint_after(Duration::from_millis(33));
             let zoom = zoom_for(window.size().0);
@@ -887,15 +1034,19 @@ pub fn create(p: Arc<GendyParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor
                 ctx.set_zoom_factor(zoom);
             }
             view.show(ctx, setter, &p, &shared);
-            resize_corner(ctx, &window);
+            // Once the host has agreed, new instances open like this too.
+            if view.asked.take().is_some_and(|size| size == window.size()) {
+                window_size::chosen(window.size().0);
+            }
+            view.asked = resize_corner(ctx, &window);
             // "Update available" banner (website#110).
             update.show(
                 ctx,
                 BannerStyle {
-                    fill: BG,
-                    ink: INK,
-                    accent: LINE,
-                    line: LINE,
+                    fill: t().button,
+                    ink: t().on(t().button),
+                    accent: t().on(t().button),
+                    line: t().line,
                 },
             );
         },

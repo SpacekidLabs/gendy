@@ -3,34 +3,32 @@
 use crate::{
     detail::{SQUEEZE, VELOCITY, WHEEL},
     editor::{
-        colored_card, dotted_divider, drag_value, surface, tinted_button, Page, BARRIERS, BG, BLUE,
-        CORAL, INK, LILAC, MINT, MUTED, PANEL, PINK, YELLOW,
+        colored_card, dotted_divider, drag_value, raised, surface, tinted_button, Page, BARRIERS,
     },
     modulation::{signed, PaceParams, SOURCE_NAMES, TARGET_FX, TARGET_NAMES},
     play::picture,
     sound::set,
-    visuals::{area, graph_lines, ENVELOPE_FILL},
+    theme::{self, t},
+    visuals::{area, graph_lines},
     StartShape,
 };
-use gendy_dsp::{lfo_wave, Source, SourcePicture, SOURCES, TARGETS};
+use gendy_dsp::{lfo_wave, Source, SourcePicture, Target, SOURCES, TARGETS};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::*;
 use std::collections::VecDeque;
 
-/// Every source has a colour, also where its dots are.
-const COLOURS: [Color32; SOURCES] = [PINK, YELLOW, BLUE, LILAC, CORAL, MINT, PANEL];
 const COLUMNS: [&str; TARGETS] = [
-    "Time", "Amp", "Points", "Round", "Evol", "Smooth", "Range", "Interact", "Tone", "Width",
-    "Output", "Phaser", "Delay", "Reverb",
+    "Time", "Amp", "Points", "Round", "Evol", "Smooth", "Range", "Interact", "Pitch", "Tone",
+    "Width", "Output", "Phaser", "Delay", "Reverb",
 ];
-/// The panel a target's knob is in, its colour, and how many targets there are in a row.
-const GROUPS: [(&str, Color32, usize); 6] = [
-    ("MUTATION", PINK, 2),
-    ("WAVE", MINT, 3),
-    ("WALK", YELLOW, 2),
-    ("INTERACT", LILAC, 1),
-    ("SOUND", BLUE, 3),
-    ("FX", CORAL, 3),
+/// The panel a target's knob is in, and how many targets there are in a row.
+const GROUPS: [(&str, usize); 6] = [
+    ("MUTATION", 2),
+    ("WAVE", 3),
+    ("WALK", 2),
+    ("INTERACT", 1),
+    ("SOUND", 4),
+    ("FX", 3),
 ];
 /// What a click puts into an empty place.
 const CLICK: f32 = 0.5;
@@ -45,16 +43,29 @@ pub(crate) struct State {
     past: VecDeque<(f64, [f32; SOURCES])>,
 }
 
-fn label(ui: &Ui, at: Pos2, align: Align2, text: &str, size: f32) -> Rect {
-    ui.painter()
-        .text(at, align, text, FontId::monospace(size), INK)
+/// Every source has a colour, also where its dots are.
+fn colour(source: usize) -> Color32 {
+    t().sources[source]
 }
-fn dot(ui: &Ui, at: Pos2, radius: f32, fill: Color32) {
-    ui.painter().circle(at, radius, fill, Stroke::new(1.5, INK));
-}
-fn line(ui: &Ui, points: Vec<Pos2>, width: f32) {
+fn label(ui: &Ui, at: Pos2, align: Align2, text: &str, size: f32, ink: Color32) {
     ui.painter()
-        .add(Shape::line(points, Stroke::new(width, INK)));
+        .text(at, align, text, FontId::monospace(size), ink);
+}
+/// A source's dot in a picture.
+fn dot(ui: &Ui, at: Pos2, radius: f32, source: usize) {
+    let ring = t().ring_on(t().screen, colour(source));
+    ui.painter()
+        .circle(at, radius, colour(source), Stroke::new(1.5, ring));
+}
+/// The same, but empty.
+fn hollow(ui: &Ui, at: Pos2, radius: f32, source: usize) {
+    let ring = t().ring_on(t().screen, colour(source));
+    ui.painter()
+        .circle(at, radius, t().screen, Stroke::new(1.5, ring));
+}
+fn line(ui: &Ui, points: Vec<Pos2>, width: f32, ink: Color32) {
+    ui.painter()
+        .add(Shape::line(points, Stroke::new(width, ink)));
 }
 
 pub(crate) fn show(ui: &mut Ui, page: &Page, state: &mut State) {
@@ -70,26 +81,34 @@ pub(crate) fn show(ui: &mut Ui, page: &Page, state: &mut State) {
 
 /// Where the grid of dots starts, and how far apart they are.
 const ORIGIN: (f32, f32) = (196., 204.);
-const CELL: (f32, f32) = (54.6, 40.);
+const CELL: (f32, f32) = (51., 40.);
 
 fn matrix(ui: &mut Ui, page: &Page, state: &mut State, now: &SourcePicture) {
     let (g, (x0, y0), (w, h)) = (page.grid, ORIGIN, CELL);
-    colored_card(ui, g.rect(20., 122., 960., 376.), BLUE);
+    colored_card(ui, g.rect(20., 122., 960., 376.), t().panels.wave);
     page.title(ui, 36., 132., "01 / WHAT MOVES WHAT");
     // Not on the dots: it would hide the ones below.
     ui.interact(g.rect(34., 128., 300., 22.), ui.id().with("how"), Sense::hover())
         .on_hover_text("Click a place to add 50% · Drag or scroll it for any amount, below 0 for the other way\nShift for precision · Double-click to remove");
-    surface(ui, g.rect(x0, y0 - 4., 770., 288.), 12, BG);
+    surface(ui, g.rect(x0, y0 - 4., 770., 288.), 12, t().screen);
     let mut first = 0;
-    for (name, colour, count) in GROUPS {
+    for ((name, count), fill) in GROUPS.into_iter().zip(t().targets) {
         let r = g.rect(x0 + 4. + first as f32 * w, 154., count as f32 * w - 6., 20.);
         ui.painter()
-            .rect(r, 6, colour, Stroke::new(1.5, INK), StrokeKind::Inside);
+            .rect(r, t().round(6), fill, theme::line(1.5), StrokeKind::Inside);
         let size = if count == 1 { 8. } else { 9. };
-        label(ui, r.center(), Align2::CENTER_CENTER, name, size);
+        label(
+            ui,
+            r.center(),
+            Align2::CENTER_CENTER,
+            name,
+            size,
+            t().on(fill),
+        );
         if first > 0 {
             let x = g.at(x0 + 1. + first as f32 * w, 0.).x;
-            dotted_divider(ui, x, g.at(0., y0 + 4.).y, g.at(0., y0 + 276.).y);
+            let (top, bottom) = (g.at(0., y0 + 4.).y, g.at(0., y0 + 276.).y);
+            dotted_divider(ui, x, top, bottom, t().muted_on(t().screen));
         }
         first += count;
     }
@@ -101,13 +120,19 @@ fn matrix(ui: &mut Ui, page: &Page, state: &mut State, now: &SourcePicture) {
             Align2::CENTER_CENTER,
             name,
             FontId::proportional(12.),
-            if off { INK.gamma_multiply(0.45) } else { INK },
+            if off {
+                t().ink.gamma_multiply(0.45)
+            } else {
+                t().ink
+            },
         );
         let hint = if off {
             format!(
                 "{}. This effect is off: switch it on on the FX page.",
                 TARGET_NAMES[target]
             )
+        } else if target == Target::Pitch as usize {
+            "Pitch. 100% is an octave.".to_owned()
         } else {
             TARGET_NAMES[target].to_owned()
         };
@@ -126,21 +151,24 @@ fn matrix(ui: &mut Ui, page: &Page, state: &mut State, now: &SourcePicture) {
             state.source = source;
         }
         let fill = if state.source == source || row.is_pointer_button_down_on() {
-            MINT
+            t().chosen
         } else if row.hovered() {
-            PANEL
+            t().hovered()
         } else {
-            BG
+            t().button
         };
-        surface(ui, r, 9, fill);
-        dot(ui, pos2(r.left() + 14., r.center().y), 5., COLOURS[source]);
+        raised(ui, r, 9, fill);
+        let ring = Stroke::new(1.5, t().ring_on(fill, colour(source)));
+        let at = pos2(r.left() + 14., r.center().y);
+        ui.painter().circle(at, 5., colour(source), ring);
+        let ink = t().on(fill);
         let at = pos2(r.left() + 26., r.center().y);
-        label(ui, at, Align2::LEFT_CENTER, &name.to_uppercase(), 10.);
+        label(ui, at, Align2::LEFT_CENTER, &name.to_uppercase(), 10., ink);
         let small = Rect::from_min_max(
             pos2(r.right() - 64., r.top() + 7.),
             pos2(r.right() - 10., r.bottom() - 7.),
         );
-        mini(ui, page, small, source, now);
+        mini(ui, page, small, source, now, ink);
         for target in 0..TARGETS {
             let r = g.rect(x0 + 1. + target as f32 * w, y, w, h - 4.);
             if place(ui, page, state, r, source, target) {
@@ -150,14 +178,27 @@ fn matrix(ui: &mut Ui, page: &Page, state: &mut State, now: &SourcePicture) {
     }
     // The place under the pointer, or else the one touched last, in words.
     if let Some((source, target)) = hovered.or(state.touched) {
-        let amount = page.p.modulation.routes[source].all()[target].value();
+        let amount = page.p.modulation.amounts(source)[target].value();
+        // Pitch also in semitones: 100% is an octave.
+        let semitones = if target == Target::Pitch as usize {
+            format!("  {:+.2} ST", amount * 12.)
+        } else {
+            String::new()
+        };
         let text = format!(
-            "{} → {}  {}",
+            "{} → {}  {}{semitones}",
             SOURCE_NAMES[source].to_uppercase(),
             TARGET_NAMES[target].to_uppercase(),
             signed(amount)
         );
-        label(ui, g.at(964., 139.), Align2::RIGHT_CENTER, &text, 10.);
+        label(
+            ui,
+            g.at(964., 139.),
+            Align2::RIGHT_CENTER,
+            &text,
+            10.,
+            t().ink,
+        );
     }
 }
 /// Whether a target is a knob of an effect that is off.
@@ -175,7 +216,7 @@ fn place(
     source: usize,
     target: usize,
 ) -> bool {
-    let p = page.p.modulation.routes[source].all()[target];
+    let p = page.p.modulation.amounts(source)[target];
     let id = ui.id().with(("place", source, target));
     let response = ui
         .interact(r, id, Sense::click_and_drag())
@@ -196,38 +237,45 @@ fn place(
     let radius = 5. + amount.abs() * 12.;
     if amount == 0. {
         if here {
-            ui.painter().circle_stroke(at, 6., Stroke::new(1.2, INK));
+            ui.painter()
+                .circle_stroke(at, 6., Stroke::new(1.2, t().drawn));
         } else {
-            ui.painter().circle_filled(at, 1.1, MUTED);
+            ui.painter()
+                .circle_filled(at, 1.1, t().muted_on(t().screen));
         }
     } else {
         if state.touched == Some((source, target)) || here {
+            let ink = if t().dark_screen() {
+                t().muted_on(t().screen)
+            } else {
+                t().drawn
+            };
             ui.painter()
-                .circle_stroke(at, radius + 3., Stroke::new(1.2, INK));
+                .circle_stroke(at, radius + 3., Stroke::new(1.2, ink));
         }
         if amount > 0. {
-            dot(ui, at, radius, COLOURS[source]);
+            dot(ui, at, radius, source);
         } else {
             // The other way round: a ring around a smaller dot.
-            dot(ui, at, radius, BG);
-            dot(ui, at, radius * 0.45, COLOURS[source]);
+            hollow(ui, at, radius, source);
+            dot(ui, at, radius * 0.45, source);
         }
     }
     here
 }
 /// A source in one line: its shape, or how far it is now.
-fn mini(ui: &Ui, page: &Page, r: Rect, source: usize, now: &SourcePicture) {
+fn mini(ui: &Ui, page: &Page, r: Rect, source: usize, now: &SourcePicture, ink: Color32) {
     let m = &page.p.modulation;
     if source == Source::Lfo as usize {
         let shape = picture(m.lfo_shape.value()).into_iter();
         let points = shape.map(|(x, y)| r.lerp_inside(vec2(x, y))).collect();
-        line(ui, points, 1.6);
+        line(ui, points, 1.6, ink);
     } else if source == Source::Envelope as usize {
-        line(ui, envelope(page, r).0, 1.6);
+        line(ui, envelope(page, r).0, 1.6, ink);
     } else {
         let value = now.now[source].clamp(-1., 1.);
         let bar = Rect::from_center_size(r.center(), vec2(r.width(), 9.));
-        ui.painter().rect_filled(bar, 4, BG);
+        ui.painter().rect_filled(bar, 4, t().screen);
         // The walk and Key go both ways from the middle.
         let both = source == Source::Walk as usize || source == Source::Key as usize;
         let (from, to): (f32, f32) = if both {
@@ -238,12 +286,12 @@ fn mini(ui: &Ui, page: &Page, r: Rect, source: usize, now: &SourcePicture) {
         let x = |v: f32| bar.left() + v * bar.width();
         let filled = Rect::from_x_y_ranges(x(from.min(to))..=x(from.max(to)), bar.y_range());
         if filled.width() > 0.5 {
-            ui.painter().rect_filled(filled, 3, COLOURS[source]);
+            ui.painter().rect_filled(filled, 3, colour(source));
             ui.painter()
-                .vline(x(to), filled.y_range(), Stroke::new(1.5, INK));
+                .vline(x(to), filled.y_range(), Stroke::new(1.5, t().drawn));
         }
         ui.painter()
-            .rect_stroke(bar, 4, Stroke::new(1.4, INK), StrokeKind::Inside);
+            .rect_stroke(bar, 4, Stroke::new(1.4, ink), StrokeKind::Inside);
     }
 }
 
@@ -251,14 +299,15 @@ fn mini(ui: &Ui, page: &Page, r: Rect, source: usize, now: &SourcePicture) {
 fn source(ui: &mut Ui, page: &Page, state: &State, now: &SourcePicture) {
     let (g, p, m) = (page.grid, page.p, &page.p.modulation);
     let at = state.source;
-    colored_card(ui, g.rect(20., 508., 960., 152.), COLOURS[at]);
+    colored_card(ui, g.rect(20., 508., 960., 152.), t().source_panels[at]);
     let title = format!("02 / {}", SOURCE_NAMES[at].to_uppercase());
     page.title(ui, 36., 518., &title);
     let screen = |ui: &Ui, w: f32| {
         let r = g.rect(34., 540., w, 106.);
-        surface(ui, r, 10, BG);
+        surface(ui, r, 10, t().screen);
         r.shrink2(vec2(16., 13.))
     };
+    let [shape, level, _] = t().arcs;
     // From the right: the last knob is always at the same place.
     let knob = |from_right: usize| (928. - from_right as f32 * 100., 571.);
     match at {
@@ -272,7 +321,7 @@ fn source(ui: &mut Ui, page: &Page, state: &State, now: &SourcePicture) {
                 &m.lfo_pace,
                 knob(2),
                 "Rate",
-                MINT,
+                level,
                 "How fast the LFO goes round.",
             );
             page.knob(
@@ -280,7 +329,7 @@ fn source(ui: &mut Ui, page: &Page, state: &State, now: &SourcePicture) {
                 &m.lfo_phase,
                 knob(1),
                 "Phase",
-                MINT,
+                level,
                 "Where in its cycle the LFO starts with every note.",
             );
             page.knob(
@@ -288,7 +337,7 @@ fn source(ui: &mut Ui, page: &Page, state: &State, now: &SourcePicture) {
                 &m.lfo_fade,
                 knob(0),
                 "Fade in",
-                MINT,
+                level,
                 "How long the LFO takes to come in after a note starts.",
             );
         }
@@ -296,10 +345,10 @@ fn source(ui: &mut Ui, page: &Page, state: &State, now: &SourcePicture) {
             let r = screen(ui, 520.);
             graph_lines(ui, r, 12, 2);
             let (points, x) = envelope(page, r);
-            area(ui, &points, r.bottom(), ENVELOPE_FILL);
-            line(ui, points, 2.);
+            area(ui, &points, r.bottom(), t().envelope);
+            line(ui, points, 2., t().drawn);
             let level = now.now[at].clamp(0., 1.);
-            dot(ui, r.lerp_inside(vec2(x(now), 1. - level)), 5., COLOURS[at]);
+            dot(ui, r.lerp_inside(vec2(x(now), 1. - level)), 5., at);
             let hint = "Every note has its own envelope.";
             for (i, (q, name)) in [
                 (&m.attack, "Attack"),
@@ -310,7 +359,7 @@ fn source(ui: &mut Ui, page: &Page, state: &State, now: &SourcePicture) {
             .into_iter()
             .enumerate()
             {
-                page.knob(ui, q, knob(3 - i), name, CORAL, hint);
+                page.knob(ui, q, knob(3 - i), name, shape, hint);
             }
         }
         2 => {
@@ -329,7 +378,7 @@ fn source(ui: &mut Ui, page: &Page, state: &State, now: &SourcePicture) {
                 &m.walk_pace,
                 knob(2),
                 "Speed",
-                CORAL,
+                shape,
                 "How often the walk takes a step. Every note has its own walk.",
             );
             page.knob(
@@ -337,7 +386,7 @@ fn source(ui: &mut Ui, page: &Page, state: &State, now: &SourcePicture) {
                 &m.walk_smoothness,
                 knob(1),
                 "Smoothness",
-                CORAL,
+                shape,
                 "How much the walk keeps moving the way it went.",
             );
             page.knob(
@@ -345,20 +394,20 @@ fn source(ui: &mut Ui, page: &Page, state: &State, now: &SourcePicture) {
                 &m.walk_range,
                 knob(0),
                 "Range",
-                CORAL,
+                shape,
                 "How far the walk may go to either side.",
             );
         }
         3 => {
             let r = screen(ui, 730.);
             velocities(ui, page, r);
-            page.knob(ui, &p.velocity_mutation, knob(1), "Drift", MINT, VELOCITY);
-            page.knob(ui, &p.velocity_squeeze, knob(0), "Squeeze", MINT, SQUEEZE);
+            page.knob(ui, &p.velocity_mutation, knob(1), "Drift", level, VELOCITY);
+            page.knob(ui, &p.velocity_squeeze, knob(0), "Squeeze", level, SQUEEZE);
         }
         4 => {
             let r = screen(ui, 830.);
             past(ui, state, r, at, None);
-            page.knob(ui, &p.wheel_mutation, knob(0), "Drift", MINT, WHEEL);
+            page.knob(ui, &p.wheel_mutation, knob(0), "Drift", level, WHEEL);
         }
         5 => {
             let r = screen(ui, 932.);
@@ -387,14 +436,18 @@ fn pace(
     }
     let r = page.grid.rect(380., 582., 84., 32.);
     let hint = "Follow the tempo and the place in the song. Off: a speed in Hz.";
-    page.switch(ui, r, &q.sync, "SYNC", BG, hint);
+    page.switch(ui, r, &q.sync, "SYNC", t().button, hint);
 }
 fn shapes(ui: &mut Ui, page: &Page, r: Rect) {
     let p = &page.p.modulation.lfo_shape;
     let w = (r.width() - 5. * 6.) / 6.;
     for (i, shape) in StartShape::ALL.into_iter().enumerate() {
         let r = Rect::from_min_size(r.min + vec2(i as f32 * (w + 6.), 0.), vec2(w, r.height()));
-        let fill = if p.value() == shape { MINT } else { BG };
+        let fill = if p.value() == shape {
+            t().chosen
+        } else {
+            t().button
+        };
         let clicked = ui
             .push_id(("lfo shape", i), |ui| tinted_button(ui, r, "", fill))
             .inner
@@ -409,6 +462,7 @@ fn shapes(ui: &mut Ui, page: &Page, r: Rect) {
             ui,
             points.map(|(x, y)| inner.lerp_inside(vec2(x, y))).collect(),
             1.6,
+            t().on(fill),
         );
     }
 }
@@ -433,9 +487,9 @@ fn lfo_picture(ui: &Ui, page: &Page, r: Rect, now: &SourcePicture) {
         .filter(|(x, _)| (0. ..=1.).contains(x))
         .map(|(x, c)| r.lerp_inside(vec2(x as f32, y(lfo_wave(shape.dsp(), c, now.seed)))))
         .collect();
-    line(ui, points, 2.);
+    line(ui, points, 2., t().drawn);
     let x = ((cycles - first) / 2.) as f32;
-    dot(ui, r.lerp_inside(vec2(x, y(now.now[0]))), 5., COLOURS[0]);
+    dot(ui, r.lerp_inside(vec2(x, y(now.now[0]))), 5., 0);
 }
 /// The envelope, each part as long as its knob is far, and where on it (0..1) a note is.
 fn envelope(page: &Page, r: Rect) -> (Vec<Pos2>, impl Fn(&SourcePicture) -> f32) {
@@ -483,7 +537,7 @@ fn past(ui: &Ui, state: &State, r: Rect, source: usize, reach: Option<f32>) {
             let y = r.top() + y(side) * r.height();
             ui.painter().extend(Shape::dashed_line(
                 &[pos2(r.left(), y), pos2(r.right(), y)],
-                Stroke::new(1.2, INK),
+                Stroke::new(1.2, t().drawn),
                 5.,
                 4.,
             ));
@@ -497,31 +551,38 @@ fn past(ui: &Ui, state: &State, r: Rect, source: usize, reach: Option<f32>) {
     let points: Vec<Pos2> = state
         .past
         .iter()
-        .map(|(t, now)| (1. - (time - t) / seconds, now[source]))
+        .map(|(at, now)| (1. - (time - at) / seconds, now[source]))
         .filter(|(x, _)| *x >= 0.)
         .map(|(x, v)| r.lerp_inside(vec2(x as f32, y(v))))
         .collect();
     let now = *points.last().unwrap_or(&r.right_center());
-    line(ui, points, 2.);
-    dot(ui, now, 5., COLOURS[source]);
+    line(ui, points, 2., t().drawn);
+    dot(ui, now, 5., source);
 }
 /// Every sounding note, as high as it was hit, from low to high notes.
 fn velocities(ui: &Ui, page: &Page, r: Rect) {
     graph_lines(ui, r, (r.width() / 37.) as usize, 2);
     ui.painter()
-        .hline(r.x_range(), r.bottom(), Stroke::new(1.4, INK));
+        .hline(r.x_range(), r.bottom(), Stroke::new(1.4, t().drawn));
     for (note, velocity, held) in page.shared.sources.notes() {
         let x = ((note as f32 - LOWEST as f32) / (HIGHEST - LOWEST) as f32).clamp(0., 1.);
         let top = r.lerp_inside(vec2(x, 1. - velocity));
         ui.painter()
-            .vline(top.x, top.y..=r.bottom(), Stroke::new(1.6, INK));
-        dot(ui, top, 5., if held { COLOURS[3] } else { BG });
+            .vline(top.x, top.y..=r.bottom(), Stroke::new(1.6, t().drawn));
+        let mark = if held { dot } else { hollow };
+        mark(ui, top, 5., Source::Velocity as usize);
     }
 }
 /// C1 to B7.
 const LOWEST: u32 = 24;
 const HIGHEST: u32 = 107;
 fn keyboard(ui: &Ui, page: &Page, r: Rect) {
+    let (white_key, black_key) = if t().dark_screen() {
+        (t().drawn, t().screen)
+    } else {
+        (t().screen, t().drawn)
+    };
+    let edge = Stroke::new(1.3, black_key);
     let black = |note: u32| matches!(note % 12, 1 | 3 | 6 | 8 | 10);
     let whites = (LOWEST..=HIGHEST).filter(|n| !black(*n)).count();
     let w = r.width() / whites as f32;
@@ -549,15 +610,16 @@ fn keyboard(ui: &Ui, page: &Page, r: Rect) {
                 continue;
             }
             let fill = match (held.contains(&note), layer) {
-                (true, _) => COLOURS[5],
-                (_, true) => INK,
-                _ => BG,
+                (true, _) => colour(5),
+                (_, true) => black_key,
+                _ => white_key,
             };
-            ui.painter()
-                .rect(key, 1, fill, Stroke::new(1.3, INK), StrokeKind::Middle);
+            ui.painter().rect(key, 1, fill, edge, StrokeKind::Middle);
             if note == 60 && !held.contains(&note) {
                 // Here Key is 0.
-                dot(ui, key.center_bottom() - vec2(0., 10.), 3.2, COLOURS[5]);
+                let at = key.center_bottom() - vec2(0., 10.);
+                ui.painter()
+                    .circle(at, 3.2, colour(5), Stroke::new(1.5, black_key));
             }
         }
     }

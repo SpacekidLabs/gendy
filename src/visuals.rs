@@ -1,9 +1,6 @@
 //! Live pictures: an oscillator's wave, and a walk with limits to drag.
-use crate::{
-    editor::{Page, BG, GRID, INK, MINT, PANEL},
-    sound::set,
-};
-use gendy_dsp::{Engine, Oscillator, SourcePicture, MAX_POINTS, SOURCES};
+use crate::{editor::Page, sound::set, theme::t, GendyParams};
+use gendy_dsp::{Engine, Oscillator, SourcePicture, MAX_POINTS, SOURCES, VOICES};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::*;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -27,7 +24,7 @@ impl Default for Wave {
 }
 impl Wave {
     pub fn store(&self, osc: &Oscillator) {
-        for (to, from) in self.amplitudes.iter().zip(osc.amplitudes) {
+        for (to, from) in self.amplitudes.iter().zip(*osc.heights()) {
             to.store(from, Ordering::Relaxed);
         }
         for (to, from) in self.edges.iter().zip(osc.edges) {
@@ -54,25 +51,27 @@ impl Wave {
         let mut path = Vec::new();
         for segment in nodes.windows(2) {
             for j in 0..12 {
-                let t = j as f32 / 12.;
-                let blend = t + (t * t * (3. - 2. * t) - t) * curve;
+                let u = j as f32 / 12.;
+                let blend = u + (u * u * (3. - 2. * u) - u) * curve;
                 path.push(pos2(
-                    segment[0].x + (segment[1].x - segment[0].x) * t,
+                    segment[0].x + (segment[1].x - segment[0].x) * u,
                     segment[0].y + (segment[1].y - segment[0].y) * blend,
                 ));
             }
         }
         path.push(nodes[count]);
-        ui.painter().add(Shape::line(path, Stroke::new(2., INK)));
+        ui.painter()
+            .add(Shape::line(path, Stroke::new(2., t().drawn)));
         let (radius, line) = if graph.height() > 100. {
             (4.5, 2.)
         } else {
             (3.5, 1.6)
         };
+        let ring = t().ring_on(t().screen, colour);
         for point in nodes {
             ui.painter().circle_filled(point, radius, colour);
             ui.painter()
-                .circle_stroke(point, radius, Stroke::new(line, INK));
+                .circle_stroke(point, radius, Stroke::new(line, ring));
         }
     }
 }
@@ -80,8 +79,8 @@ impl Wave {
 #[derive(Default)]
 pub struct Stage([(AtomicF32, AtomicF32); Self::SIZE]);
 impl Stage {
-    /// Eight voices and the drone.
-    const SIZE: usize = 9;
+    /// Every voice and the drone.
+    const SIZE: usize = VOICES + 1;
     pub fn store(&self, engine: &Engine) {
         let voices = engine.display_places().chain(std::iter::repeat((0.5, 0.)));
         for (to, (place, loudness)) in self.0.iter().zip(voices) {
@@ -95,10 +94,11 @@ impl Stage {
         let x = |place: f32| r.center().x + (place - 0.5) * width * r.width();
         // Notes sit between 0.15 and 0.85 (see `Voice::start`).
         let span = Rect::from_x_y_ranges(x(0.15) - 1.5..=x(0.85) + 1.5, r.top()..=base);
-        ui.painter().rect_filled(span, 0, TONE_FILL);
+        ui.painter().rect_filled(span, 0, t().tone);
         ui.painter()
-            .vline(r.center().x, r.top()..=base, Stroke::new(0.7, GRID));
-        ui.painter().hline(r.x_range(), base, Stroke::new(1.4, INK));
+            .vline(r.center().x, r.top()..=base, Stroke::new(0.7, t().grid));
+        ui.painter()
+            .hline(r.x_range(), base, Stroke::new(1.4, t().drawn));
         for (place, loudness) in &self.0 {
             let loudness = loudness.load(Ordering::Relaxed);
             if loudness < 0.001 {
@@ -106,9 +106,10 @@ impl Stage {
             }
             let x = x(place.load(Ordering::Relaxed));
             let top = base - 7. - loudness.min(1.) * (base - r.top() - 11.);
-            ui.painter().vline(x, top..=base, Stroke::new(1.5, INK));
             ui.painter()
-                .circle(pos2(x, top), 3.8, MINT, Stroke::new(1.5, INK));
+                .vline(x, top..=base, Stroke::new(1.5, t().drawn));
+            let ring = Stroke::new(1.5, t().ring());
+            ui.painter().circle(pos2(x, top), 3.8, t().points[0], ring);
         }
         for (x, align, side) in [
             (r.left(), Align2::LEFT_CENTER, "L"),
@@ -116,7 +117,7 @@ impl Stage {
         ] {
             let at = pos2(x, r.bottom() - 4.);
             ui.painter()
-                .text(at, align, side, FontId::monospace(8.), INK);
+                .text(at, align, side, FontId::monospace(8.), t().drawn);
         }
     }
 }
@@ -163,8 +164,8 @@ pub struct Sources {
     notes: [(AtomicU32, AtomicF32); Self::NOTES],
 }
 impl Sources {
-    /// Eight voices and the drone.
-    const NOTES: usize = 9;
+    /// Every voice and the drone.
+    const NOTES: usize = VOICES + 1;
     pub fn store(&self, engine: &Engine) {
         let s = engine.display_sources();
         for (to, from) in self.now.iter().zip(s.now) {
@@ -201,8 +202,6 @@ impl Sources {
             .map(|(n, v)| (n, v.abs(), v > 0.))
     }
 }
-pub(crate) const ENVELOPE_FILL: Color32 = Color32::from_rgb(253, 218, 200);
-pub(crate) const TONE_FILL: Color32 = Color32::from_rgb(217, 246, 219);
 /// A flat colour from `line` to `base`, in one mesh so it has no seams.
 pub(crate) fn area(ui: &Ui, line: &[Pos2], base: f32, colour: Color32) {
     let mut mesh = Mesh::default();
@@ -217,20 +216,38 @@ pub(crate) fn area(ui: &Ui, line: &[Pos2], base: f32, colour: Color32) {
     }
     ui.painter().add(Shape::mesh(mesh));
 }
-/// A note's level: a straight rise, then a fall to -60 dB at Release, as in the engine.
-/// Attack and Release are where their knobs are, 0..1.
-pub(crate) fn envelope(ui: &Ui, r: Rect, attack: f32, release: f32) {
-    const HOLD: f32 = 0.16;
-    let top = 0.02 + attack * 0.38;
-    let fall = 0.03 + release * 0.41;
-    let mut line = vec![vec2(0., 1.), vec2(top, 0.)];
-    line.extend((0..=30).map(|i| i as f32 / 30.).map(|t| {
-        let level = (-6.907755 * t).exp();
-        vec2(top + HOLD + t * fall, 1. - level)
-    }));
+/// A held note's level: a straight rise, a fall to Sustain, and one to -60 dB at Release, as in
+/// the engine. The times are where their knobs are, 0..1.
+pub(crate) fn envelope(ui: &Ui, r: Rect, p: &GendyParams) {
+    let long = |p: &FloatParam| p.modulated_normalized_value();
+    let sustain = p.sustain.value();
+    let parts = [
+        0.02 + long(&p.attack) * 0.38,
+        // At full sustain there is nothing to see of it.
+        if sustain < 1. {
+            0.03 + long(&p.decay) * 0.41
+        } else {
+            0.
+        },
+        0.16,
+        0.03 + long(&p.release) * 0.41,
+    ];
+    // As long as they are, or all of it squeezed into the picture.
+    let whole = parts.iter().sum::<f32>().max(1.);
+    let [attack, decay, hold, release] = parts.map(|part| part / whole);
+    let mut line = vec![vec2(0., 1.), vec2(attack, 0.)];
+    let mut fall = |start: f32, width: f32, from: f32, to: f32| {
+        line.extend((0..=30).map(|i| i as f32 / 30.).map(|x| {
+            let level = to + (from - to) * (-6.907755 * x).exp();
+            vec2(start + x * width, 1. - level)
+        }));
+    };
+    fall(attack, decay, 1., sustain);
+    fall(attack + decay + hold, release, sustain, 0.);
     let line: Vec<Pos2> = line.into_iter().map(|v| r.lerp_inside(v)).collect();
-    area(ui, &line, r.bottom(), ENVELOPE_FILL);
-    ui.painter().add(Shape::line(line, Stroke::new(1.8, INK)));
+    area(ui, &line, r.bottom(), t().envelope);
+    ui.painter()
+        .add(Shape::line(line, Stroke::new(1.8, t().drawn)));
 }
 /// The level of each pitch through Tone's two one-pole filters, from 40 Hz to 20 kHz.
 pub(crate) fn tone(ui: &Ui, r: Rect, cutoff: f32) {
@@ -242,20 +259,20 @@ pub(crate) fn tone(ui: &Ui, r: Rect, cutoff: f32) {
             r.lerp_inside(vec2(x, (0.12 - db / 34.).min(1.)))
         })
         .collect();
-    area(ui, &line, r.bottom(), TONE_FILL);
-    ui.painter().add(Shape::line(line, Stroke::new(1.8, INK)));
+    area(ui, &line, r.bottom(), t().tone);
+    ui.painter()
+        .add(Shape::line(line, Stroke::new(1.8, t().drawn)));
 }
 /// Graph paper: `columns` by `rows`.
 pub(crate) fn graph_lines(ui: &Ui, graph: Rect, columns: usize, rows: usize) {
+    let line = Stroke::new(0.7, t().grid);
     for i in 0..=columns {
         let x = graph.left() + i as f32 / columns as f32 * graph.width();
-        ui.painter()
-            .vline(x, graph.y_range(), Stroke::new(0.7, GRID));
+        ui.painter().vline(x, graph.y_range(), line);
     }
     for i in 0..=rows {
         let y = graph.top() + i as f32 / rows as f32 * graph.height();
-        ui.painter()
-            .hline(graph.x_range(), y, Stroke::new(0.7, GRID));
+        ui.painter().hline(graph.x_range(), y, line);
     }
 }
 /// One of two walks: how it moves, and the limits that Range sets.
@@ -280,7 +297,7 @@ impl WalkPicture<'_> {
         for y in [y(reach), y(-reach)] {
             ui.painter().extend(Shape::dashed_line(
                 &[pos2(plot.left(), y), pos2(plot.right(), y)],
-                Stroke::new(1.2, INK),
+                Stroke::new(1.2, t().drawn),
                 5.,
                 4.,
             ));
@@ -290,7 +307,8 @@ impl WalkPicture<'_> {
             .enumerate()
             .map(|(i, height)| pos2(plot.left() + i as f32 / 179. * plot.width(), y(height)))
             .collect();
-        ui.painter().add(Shape::line(path, Stroke::new(1.6, INK)));
+        ui.painter()
+            .add(Shape::line(path, Stroke::new(1.6, t().drawn)));
     }
     /// The picture, with a handle on each limit that drags Range.
     pub fn show(&self, ui: &mut Ui, page: &Page, plot: Rect) {
@@ -338,17 +356,20 @@ impl WalkPicture<'_> {
         for (_, at, response) in limits {
             let handle = Rect::from_center_size(pos2(plot.center().x, at), vec2(30., 9.));
             let fill = if response.dragged() || response.is_pointer_button_down_on() {
-                MINT
+                t().chosen
             } else if response.hovered() {
-                PANEL
+                t().hovered()
             } else {
-                BG
+                t().button
             };
             ui.painter().rect_filled(handle, 4, fill);
-            ui.painter()
-                .rect_stroke(handle, 4, Stroke::new(1.6, INK), StrokeKind::Inside);
-            ui.painter()
-                .hline(handle.shrink(9.).x_range(), at, Stroke::new(1.2, INK));
+            if !t().dark_screen() {
+                let edge = Stroke::new(1.6, t().drawn);
+                ui.painter()
+                    .rect_stroke(handle, 4, edge, StrokeKind::Inside);
+            }
+            let mark = Stroke::new(1.2, t().on(fill));
+            ui.painter().hline(handle.shrink(9.).x_range(), at, mark);
             response.on_hover_text("Range: drag this limit. Double-click to reset.");
         }
     }

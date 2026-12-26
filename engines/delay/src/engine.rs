@@ -468,6 +468,10 @@ struct Chan {
     dio: Stage,
 }
 
+fn dub_feedback(c: &Controls) -> f32 {
+    lerp(c.feedback, 0.995, c.heat * 0.85)
+}
+
 impl Chan {
     fn new(sr: f32, side: u32) -> Self {
         Self {
@@ -533,13 +537,47 @@ impl Chan {
         let w0 = w * w;
         let y = w0 * self.line.read(base + 2. * ph0 * chunk)
             + (1. - w0) * self.line.read(base + 2. * ph1 * chunk);
+        self.turn(chunk);
+        y
+    }
+    /// BBD: the next repeat, up to the diodes.
+    #[inline]
+    fn bbd_repeat(&mut self, input: f32, stages: f32, lat: f32, c: &Controls) -> f32 {
+        let step = stages / (2. * (self.d - lat).max(1.));
+        let y = self.bbd.run(
+            input + c.feedback.min(0.98) * self.fb,
+            step,
+            0.6 + 1.2 * c.drive,
+        );
+        let l = self.lp1.run(y);
+        l - self.hp1.run(l)
+    }
+    /// DUB: the next repeat, up to the diodes.
+    #[inline]
+    fn dub_repeat(&mut self, inv_sr: f32, sr: f32, lat: f32, level_a: f32, c: &Controls) -> f32 {
+        let m = sr * 0.00015 * self.wow.next(inv_sr);
+        let raw = self.line.read((self.d - lat).max(2.) + m);
+        let a = self.band_hp.run(raw);
+        let b = self.band_lp.run(a);
+        let y = self.sat.run(b, 1. + 1.5 * c.heat);
+        // Leveller: a hot loop swells, then holds instead of grinding.
+        self.level += (y * y - self.level) * level_a;
+        let lv = self.level.sqrt();
+        if lv > 0.25 {
+            y * (0.25 / lv).max(0.3)
+        } else {
+            y
+        }
+    }
+    /// Moves the reverse heads on by a sample.
+    #[inline]
+    fn turn(&mut self, chunk: f32) {
         let next = self.rev + 1. / chunk.max(16.);
         self.rev = if next >= 1. {
             next - next.floor()
         } else {
             next
         };
-        y
     }
 }
 
@@ -650,6 +688,45 @@ impl Engine {
                     ch.lp1.set(sr, if c.tone >= 15_900. { sr } else { tone });
                     ch.hp1.set(sr, 40.);
                 }
+            }
+        }
+    }
+
+    /// `n` samples of silence, once the lines are silent too: only what moves by itself moves on.
+    pub fn idle(&mut self, n: usize, c: &Controls) {
+        for (i, ch) in self.ch.iter_mut().enumerate() {
+            // BBD has its own buckets, and BOUNCE plays the left line only.
+            if self.active != Mode::Bbd && (self.active != Mode::Bounce || i == 0) {
+                (0..n).for_each(|_| ch.line.push(0.));
+            }
+            match self.active {
+                Mode::Tape => {
+                    for _ in 0..n {
+                        ch.wow.next(self.inv_sr);
+                        ch.flutter.next(self.inv_sr);
+                    }
+                }
+                Mode::Dub if !c.dub_reverse => {
+                    for _ in 0..n {
+                        ch.wow.next(self.inv_sr);
+                    }
+                }
+                Mode::Dub => (0..n).for_each(|_| ch.turn(ch.d)),
+                Mode::Reverse => {
+                    let chunk = c.chunk.clamp(0.02, MAX_CHUNK) * self.sr;
+                    (0..n).for_each(|_| ch.turn(chunk));
+                }
+                Mode::Bbd => {
+                    let step = self.stages / (2. * (ch.d - DIODE_LATENCY as f32).max(1.));
+                    for _ in 0..n {
+                        ch.bbd.phase += step;
+                        while ch.bbd.phase >= 1. {
+                            ch.bbd.phase -= 1.;
+                            ch.bbd.p = (ch.bbd.p + 1) % ch.bbd.n;
+                        }
+                    }
+                }
+                Mode::Bounce => {}
             }
         }
     }
@@ -776,10 +853,11 @@ impl Engine {
                         let l = ch.lp1.run(raw);
                         l - ch.hp1.run(l)
                     };
-                    y[i] = ch.dio.run(y[i], cal, c.diode, sr, dc_r);
-                    if let Some(f) = fx.as_mut() {
-                        y[i] = f(i, y[i]);
-                    }
+                }
+                let [a, b] = &mut self.ch;
+                y = Stage::run2([&mut a.dio, &mut b.dio], y, cal, c.diode, sr, dc_r);
+                if let Some(f) = fx.as_mut() {
+                    y = [f(0, y[0]), f(1, y[1])];
                 }
                 self.ch[0].line.push(mid + fb * y[1]);
                 self.ch[1].line.push(fb * y[0]);
@@ -789,6 +867,44 @@ impl Engine {
                 if n == 1 {
                     wet[0] = 0.5 * (wet[0] + wet[1]);
                 }
+            }
+            mode @ (Mode::Bbd | Mode::Dub) if n == 2 => {
+                // Both sides up to the diodes, through them together, and on.
+                let lat = DIODE_LATENCY as f32;
+                let mut y = [0f32; 2];
+                for (i, ch) in self.ch.iter_mut().enumerate() {
+                    if ch.d < 1. {
+                        ch.d = target[i];
+                    }
+                    ch.d += (target[i] - ch.d) * self.glide;
+                    y[i] = if mode == Mode::Bbd {
+                        ch.bbd_repeat(x[i], self.stages, lat, c)
+                    } else {
+                        ch.dub_repeat(self.inv_sr, sr, lat, self.level_a, c)
+                    };
+                }
+                let cal = if mode == Mode::Bbd {
+                    &self.soft
+                } else {
+                    &self.lopsided
+                };
+                let [a, b] = &mut self.ch;
+                y = Stage::run2([&mut a.dio, &mut b.dio], y, cal, c.diode, sr, self.dc_r);
+                if let Some(f) = self.loop_fx.as_mut() {
+                    y = [f(0, y[0]), f(1, y[1])];
+                }
+                for (i, ch) in self.ch.iter_mut().enumerate() {
+                    if mode == Mode::Bbd {
+                        ch.fb = ch.sat2.run(y[i], 1. + c.drive);
+                        wet[i] = y[i];
+                    } else {
+                        ch.line.push(x[i] + dub_feedback(c) * y[i]);
+                        wet[i] = y[i] * (1. + 0.6 * c.heat);
+                    }
+                }
+                let m = 0.5 * (wet[0] + wet[1]);
+                let s = 0.5 * (wet[0] - wet[1]) * 2. * c.width;
+                wet = [m + s, m - s];
             }
             mode => {
                 let fx = &mut self.loop_fx;
@@ -833,14 +949,7 @@ impl Engine {
                             y
                         }
                         Mode::Bbd => {
-                            let step = self.stages / (2. * (ch.d - lat).max(1.));
-                            let y = ch.bbd.run(
-                                input + c.feedback.min(0.98) * ch.fb,
-                                step,
-                                0.6 + 1.2 * c.drive,
-                            );
-                            let l = ch.lp1.run(y);
-                            let mut y = l - ch.hp1.run(l);
+                            let mut y = ch.bbd_repeat(input, self.stages, lat, c);
                             y = ch.dio.run(y, soft, c.diode, sr, dc_r);
                             if let Some(f) = fx.as_mut() {
                                 y = f(i, y);
@@ -849,23 +958,12 @@ impl Engine {
                             y
                         }
                         Mode::Dub => {
-                            let m = sr * 0.00015 * ch.wow.next(self.inv_sr);
-                            let raw = ch.line.read((ch.d - lat).max(2.) + m);
-                            let a = ch.band_hp.run(raw);
-                            let b = ch.band_lp.run(a);
-                            let mut y = ch.sat.run(b, 1. + 1.5 * c.heat);
-                            // Leveller: a hot loop swells, then holds instead of grinding.
-                            ch.level += (y * y - ch.level) * self.level_a;
-                            let lv = ch.level.sqrt();
-                            if lv > 0.25 {
-                                y *= (0.25 / lv).max(0.3);
-                            }
+                            let mut y = ch.dub_repeat(self.inv_sr, sr, lat, self.level_a, c);
                             y = ch.dio.run(y, lopsided, c.diode, sr, dc_r);
                             if let Some(f) = fx.as_mut() {
                                 y = f(i, y);
                             }
-                            let fb = lerp(c.feedback, 0.995, c.heat * 0.85);
-                            ch.line.push(input + fb * y);
+                            ch.line.push(input + dub_feedback(c) * y);
                             y * (1. + 0.6 * c.heat)
                         }
                         Mode::Reverse | Mode::Bounce => unreachable!(),

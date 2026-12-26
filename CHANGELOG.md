@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.0 (2026-12-26)
+
+Four new ways for the two oscillators to meet, 16 notes at once, a volume envelope with Decay and Sustain, six themes, and much less CPU. Sessions, presets and automation from 1.2.2 work as before.
+
+- **Interact:** four new modes next to FM, PM and phase distortion.
+  - **Ring** multiplies the two waves, **Sync** restarts a faster first oscillator at every cycle of the second, **Cross** lets both modulate each other, and **Shared** lets the second push the points of the first.
+  - The seven modes are one bar, under a wider picture of the second oscillator. Changing to or from a new mode while a note sounds fades over in 20 ms.
+- **16 notes at once** instead of 8. A song that already went past 8, with long releases for example, now keeps the notes that used to be cut off.
+- **Decay and Sustain** for the volume, on the Detail page. Sustain starts at 100%, as before.
+- **MOD:** Pitch is a target, the fifteenth. 100% is an octave.
+- **Themes:** click the GENDY name to choose Day (as before), Night, Score, Machine, Clay or Lilac. The choice is for every GENDY window and is remembered.
+- **The die:** right-click it to choose what it rolls: the sound only (as before), or also MOD routes, effects, or both. The arrow beside it brings back the sound before, with its routes and effects.
+- **Presets:** Init, a still sine to start from, is at the top of the menu, and the factory sounds are listed by kind.
+- **Window:** a new instance opens at the size you last gave a window. The coloured line on the knobs runs over the ring of dots.
+- **Less CPU:** eight notes take about a quarter less than in 1.2.2, turning a knob about half, PM and phase distortion less than a third, and the open window draws only when something moves.
+- **Fixed:** removing GENDY from a project while it still had work waiting could crash the DAW.
+
 ## 1.2.2 (2026-12-22)
 
 A MOD page, a new Detail page, live pictures on Play and FX, and small tidying of the window. Sounds without modulation are the same.

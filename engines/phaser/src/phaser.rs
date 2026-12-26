@@ -195,22 +195,22 @@ fn fast_tanh(x: f32) -> f32 {
 }
 
 /// Fused `g / (1 + g)` where `g = tan(x)` via Padé [5/4] on [0, 0.49*PI]: 1 division instead of 2,
-/// max error < 3e-7 (full f32 precision).
+/// max error < 3e-7 (full f32 precision). For every stage, side by side: `low` only picks, it
+/// doesn't branch.
 #[inline(always)]
-fn fast_tan_g(x: f32) -> f32 {
+fn fast_tan_gs(x: &[f32; MAX_STAGES]) -> [f32; MAX_STAGES] {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
-    if x <= FRAC_PI_4 {
-        let x2 = x * x;
-        let num = x * (945. + x2 * (-105. + x2));
-        let den = 945. + x2 * (-420. + 15. * x2);
-        num / (den + num)
-    } else {
-        let r = FRAC_PI_2 - x;
+    let mut g = [0f32; MAX_STAGES];
+    for (g, &x) in g.iter_mut().zip(x) {
+        let low = x <= FRAC_PI_4;
+        let r = if low { x } else { FRAC_PI_2 - x };
         let r2 = r * r;
-        let num = 945. + r2 * (-420. + 15. * r2);
-        let den = r * (945. + r2 * (-105. + r2));
-        num / (den + num)
+        let odd = r * (945. + r2 * (-105. + r2));
+        let even = 945. + r2 * (-420. + 15. * r2);
+        let (num, den) = if low { (odd, even) } else { (even, odd) };
+        *g = num / (den + num);
     }
+    g
 }
 
 /// Sweep position (0..1, 1 = highest) → the sweep's frequency, Hz.
@@ -626,15 +626,46 @@ impl Engine {
                 let mult = if ch == 1 { DUAL_RATIO } else { 1. };
                 let base_m = base * mult;
                 let off = ch * MAX_STAGES;
+                let mut x = [0f32; MAX_STAGES];
                 for k in 0..n {
                     let dr = s.wander[off + k].next(dt);
                     s.drift[off + k] = dr;
                     let f = (base_m * SPREAD[k] * (1. + amp * dr)).clamp(10., top);
-                    s.chains[ch].g[k] = fast_tan_g(pi_inv_sr * f);
+                    x[k] = pi_inv_sr * f;
                     self.now.fc[side][ch * n + k] = f;
                 }
+                let g = fast_tan_gs(&x);
+                s.chains[ch].g[..n].copy_from_slice(&g[..n]);
             }
         }
+    }
+
+    /// `n` samples of silence, once everything in here is silent too: only the sweep, the drift
+    /// and Orbit move on. `t(i)` is the transport at sample `i`.
+    pub fn idle(&mut self, n: usize, c: &Controls, t: impl Fn(usize) -> Transport) {
+        for i in 0..n {
+            let do_tune = self.tick == 0;
+            let u = self.advance_and_positions([0.; 2], c, &t(i), true, do_tune);
+            if do_tune {
+                self.tune(u, c);
+            }
+            self.tick = (self.tick + 1) & (COEF_EVERY - 1);
+            if c.orbit > 0. && c.motion == Motion::Hits {
+                self.orbit_ph =
+                    (self.orbit_ph + (ORBIT_HITS_HZ * self.inv_sr) as f64).rem_euclid(1.);
+            }
+            if c.orbit > 0. && do_tune {
+                self.set_orbit(c);
+            }
+        }
+    }
+    fn set_orbit(&mut self, c: &Controls) {
+        let ph = if c.motion == Motion::Hits {
+            self.orbit_ph
+        } else {
+            self.phase
+        };
+        self.orbit_p = ORBIT_MAX * c.orbit.min(1.) * (TAU * ph as f32).cos();
     }
 
     /// One frame. `channels` is 1 or 2.
@@ -739,12 +770,7 @@ impl Engine {
                     (self.orbit_ph + (ORBIT_HITS_HZ * self.inv_sr) as f64).rem_euclid(1.);
             }
             if do_tune {
-                let ph = if c.motion == Motion::Hits {
-                    self.orbit_ph
-                } else {
-                    self.phase
-                };
-                self.orbit_p = ORBIT_MAX * c.orbit.min(1.) * (TAU * ph as f32).cos();
+                self.set_orbit(c);
             }
             wet[0] *= 1. + self.orbit_p;
             wet[1] *= 1. - self.orbit_p;

@@ -1,7 +1,7 @@
 //! Host parameters of the MOD page: three sources with settings, and an amount for every pair
 //! of a source and a target.
 use crate::{fx, percent, Limits, StartShape};
-use gendy_dsp::{Envelope, Lfo, Modulation, Pace, SlowWalk, Walk, SOURCES, TARGETS};
+use gendy_dsp::{Envelope, Lfo, Modulation, Pace, SlowWalk, Target, Walk, SOURCES, TARGETS};
 use nih_plug::prelude::*;
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ pub const TARGET_NAMES: [&str; TARGETS] = [
     "Smoothness",
     "Range",
     "Interact",
+    "Pitch",
     "Tone",
     "Width",
     "Output",
@@ -79,55 +80,69 @@ pub struct RouteParams {
     #[id = "r-reverb"]
     reverb: FloatParam,
 }
+/// The same for Pitch, which came later: apart, so hosts that go by place find the others where
+/// they were.
+#[derive(Params)]
+pub struct PitchParams {
+    #[id = "r-pitch"]
+    pitch: FloatParam,
+}
+fn amount(source: usize, target: Target) -> FloatParam {
+    let target = TARGET_NAMES[target as usize];
+    FloatParam::new(
+        format!("{} to {target}", SOURCE_NAMES[source]),
+        0.,
+        FloatRange::Linear { min: -1., max: 1. },
+    )
+    .with_smoother(SmoothingStyle::Linear(25.))
+    .with_step_size(0.01)
+    .with_value_to_string(Arc::new(signed))
+    .with_string_to_value(Arc::new(|text| {
+        let text = text.trim().trim_end_matches('%').replace('−', "-");
+        text.trim().parse::<f32>().ok().map(|v| v / 100.)
+    }))
+}
 impl RouteParams {
     fn new(source: usize) -> Self {
-        let amount = |target: usize| {
-            FloatParam::new(
-                format!("{} to {}", SOURCE_NAMES[source], TARGET_NAMES[target]),
-                0.,
-                FloatRange::Linear { min: -1., max: 1. },
-            )
-            .with_smoother(SmoothingStyle::Linear(25.))
-            .with_step_size(0.01)
-            .with_value_to_string(Arc::new(signed))
-            .with_string_to_value(Arc::new(|text| {
-                let text = text.trim().trim_end_matches('%').replace('−', "-");
-                text.trim().parse::<f32>().ok().map(|v| v / 100.)
-            }))
-        };
+        let amount = |target| amount(source, target);
         Self {
-            time: amount(0),
-            amplitude: amount(1),
-            points: amount(2),
-            curve: amount(3),
-            rate: amount(4),
-            smoothness: amount(5),
-            range: amount(6),
-            interact: amount(7),
-            tone: amount(8),
-            width: amount(9),
-            output: amount(10),
-            phaser: amount(11),
-            delay: amount(12),
-            reverb: amount(13),
+            time: amount(Target::Time),
+            amplitude: amount(Target::Amplitude),
+            points: amount(Target::Points),
+            curve: amount(Target::Curve),
+            rate: amount(Target::Rate),
+            smoothness: amount(Target::Smoothness),
+            range: amount(Target::Range),
+            interact: amount(Target::Interact),
+            tone: amount(Target::Tone),
+            width: amount(Target::Width),
+            output: amount(Target::Output),
+            phaser: amount(Target::Phaser),
+            delay: amount(Target::Delay),
+            reverb: amount(Target::Reverb),
         }
     }
-    pub fn all(&self) -> [&FloatParam; TARGETS] {
+}
+impl ModParams {
+    /// What a source moves, in the order of `gendy_dsp::Target`.
+    pub fn amounts(&self, source: usize) -> [&FloatParam; TARGETS] {
+        let route = &self.routes[source];
         [
-            &self.time,
-            &self.amplitude,
-            &self.points,
-            &self.curve,
-            &self.rate,
-            &self.smoothness,
-            &self.range,
-            &self.interact,
-            &self.tone,
-            &self.width,
-            &self.output,
-            &self.phaser,
-            &self.delay,
-            &self.reverb,
+            &route.time,
+            &route.amplitude,
+            &route.points,
+            &route.curve,
+            &route.rate,
+            &route.smoothness,
+            &route.range,
+            &route.interact,
+            &self.pitch[source].pitch,
+            &route.tone,
+            &route.width,
+            &route.output,
+            &route.phaser,
+            &route.delay,
+            &route.reverb,
         ]
     }
 }
@@ -219,7 +234,9 @@ pub struct ModParams {
     pub walk_barriers: EnumParam<Limits>,
     /// By source.
     #[nested(array, group = "MOD amounts")]
-    pub routes: [RouteParams; SOURCES],
+    routes: [RouteParams; SOURCES],
+    #[nested(array, group = "MOD amounts")]
+    pitch: [PitchParams; SOURCES],
 }
 /// Milliseconds under a second.
 fn seconds(v: f32) -> String {
@@ -253,6 +270,9 @@ impl Default for ModParams {
             walk_range: percent("Walk range", 0.85),
             walk_barriers: EnumParam::new("Walk barriers", Limits::Reflect),
             routes: std::array::from_fn(RouteParams::new),
+            pitch: std::array::from_fn(|source| PitchParams {
+                pitch: amount(source, Target::Pitch),
+            }),
         }
     }
 }
@@ -281,9 +301,7 @@ impl ModParams {
                 barrier: self.walk_barriers.value().dsp(),
             },
             routes: std::array::from_fn(|source| {
-                self.routes[source]
-                    .all()
-                    .map(|p| p.smoothed.next_step(steps))
+                self.amounts(source).map(|p| p.smoothed.next_step(steps))
             }),
         }
     }
@@ -305,7 +323,7 @@ pub fn move_fx(effect: usize, by: f32, s: &mut fx::Setting) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gendy_dsp::{Source, Target};
+    use gendy_dsp::Source;
 
     #[test]
     fn nothing_is_routed_until_you_do_it() {
@@ -313,16 +331,19 @@ mod tests {
     }
     #[test]
     fn the_amounts_are_in_the_order_of_the_sound() {
-        let p = RouteParams::new(Source::Walk as usize);
+        let p = ModParams::default();
+        let amounts = p.amounts(Source::Walk as usize);
         for (target, name) in [
             (Target::Time, "Walk to Time drift"),
             (Target::Curve, "Walk to Roundness"),
             (Target::Interact, "Walk to Interact"),
+            (Target::Pitch, "Walk to Pitch"),
+            (Target::Tone, "Walk to Tone"),
             (Target::Output, "Walk to Output"),
             (Target::Phaser, "Walk to Phaser centre"),
             (Target::Reverb, "Walk to Reverb mix"),
         ] {
-            assert_eq!(p.all()[target as usize].name(), name);
+            assert_eq!(amounts[target as usize].name(), name);
         }
         for (i, name) in ["PHASER", "DELAY", "REVERB"].into_iter().enumerate() {
             assert_eq!(fx::SPECS[TARGET_FX[i]].name, name);

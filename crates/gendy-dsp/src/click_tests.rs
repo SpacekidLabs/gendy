@@ -120,12 +120,12 @@ fn pedal_notes_count_as_held_when_a_voice_is_stolen() {
     let s = loud_sine();
     let mut e = Engine::new(48000.);
     e.cc(0, 64, 1.);
-    for n in 0..8 {
+    for n in 0..VOICES as u8 {
         e.note_on(0, 40 + n, 0.5);
         e.sample(&s);
     }
     // 40 (the oldest) stays down; the rest hang on the pedal.
-    for n in 1..8 {
+    for n in 1..VOICES as u8 {
         e.note_off(0, 40 + n);
     }
     e.note_on(0, 60, 0.5);
@@ -178,6 +178,154 @@ fn the_drone_fades_in_and_out_without_a_click() {
         // The shortest attack itself is steeper than a low sine.
         for step in [off, on, first] {
             assert!(step < normal * 3., "{phase}: {normal} {step}");
+        }
+    }
+}
+
+#[test]
+fn sixteen_notes_sound_at_once_and_the_seventeenth_takes_the_oldest() {
+    let s = loud_sine();
+    let mut e = Engine::new(48000.);
+    for n in 0..16 {
+        e.note_on(0, 40 + n, 0.5);
+    }
+    let mut out = [[0f32; 2]; 256];
+    e.render_block(&s, &mut out);
+    assert_eq!(e.active_voices(), 16);
+    assert!(e.ghosts.iter().all(|v| !v.active));
+    e.note_on(0, 70, 0.5);
+    let notes: Vec<u8> = e.voices.iter().map(|v| v.note).collect();
+    assert!(!notes.contains(&40) && notes.contains(&41) && notes.contains(&70));
+    // The engine is built on whatever thread the host loads on.
+    assert!(std::mem::size_of::<Engine>() < 100_000);
+}
+
+/// The envelope of a held middle C after so many seconds.
+fn held_for(s: &Settings, seconds: f32) -> (Engine, f32) {
+    let mut e = Engine::new(48000.);
+    e.note_on(0, 60, 1.);
+    let mut out = vec![[0f32; 2]; (seconds * 48000.) as usize];
+    for block in out.chunks_mut(64) {
+        e.render_block(s, block);
+    }
+    let envelope = e.voices[0].envelope;
+    (e, envelope)
+}
+fn plucked(sustain: f32) -> Settings {
+    Settings {
+        attack: 0.01,
+        decay: 0.4,
+        sustain,
+        ..loud_sine()
+    }
+}
+
+#[test]
+fn a_held_note_falls_to_sustain_in_the_decay_time() {
+    assert_eq!(held_for(&plucked(1.), 1.).1, 1.);
+    assert_eq!(held_for(&plucked(0.5), 2.).1, 0.5);
+    assert_eq!(held_for(&plucked(0.), 2.).1, 0.);
+    // Also when it takes long.
+    let slow = Settings {
+        decay: 8.,
+        ..plucked(0.7)
+    };
+    assert_eq!(held_for(&slow, 14.).1, 0.7);
+    // Half of the time is 30 dB.
+    let half = held_for(&plucked(0.), 0.21).1;
+    assert!((20. * half.log10() + 30.).abs() < 0.5, "{half}");
+    // A longer decay is higher after the same time.
+    let long = Settings {
+        decay: 4.,
+        ..plucked(0.)
+    };
+    assert!(held_for(&long, 0.21).1 > 0.6);
+}
+
+#[test]
+fn decay_does_nothing_at_full_sustain() {
+    let render = |decay| {
+        let s = Settings {
+            decay,
+            freeze: false,
+            ..plucked(1.)
+        };
+        let mut e = Engine::new(48000.);
+        let mut out = vec![[0f32; 2]; 24000];
+        for (i, block) in out.chunks_mut(64).enumerate() {
+            match i {
+                0 => e.note_on(0, 50, 0.8),
+                100 => e.cc(0, 64, 1.),
+                150 => e.note_off(0, 50),
+                200 => e.note_on(0, 50, 0.3),
+                300 => e.cc(0, 64, 0.),
+                _ => (),
+            }
+            e.render_block(&s, block);
+        }
+        out
+    };
+    assert_eq!(render(0.02), render(8.));
+}
+
+#[test]
+fn a_decayed_note_restarts_on_a_new_note_and_goes_on_in_a_legato_one() {
+    let s = plucked(0.3);
+    for legato in [false, true] {
+        let (mut e, _) = held_for(&s, 1.);
+        e.configure_voices(true, 0.);
+        if !legato {
+            e.note_off(0, 60);
+        }
+        e.note_on(0, 64, 1.);
+        let mut top = 0f32;
+        for _ in 0..2000 {
+            e.sample(&s);
+            top = top.max(e.voices[0].envelope);
+        }
+        assert_eq!(top, if legato { 0.3 } else { 1. });
+    }
+}
+
+#[test]
+fn sustain_moves_a_held_note_and_never_the_drone() {
+    let (mut e, _) = held_for(&plucked(0.2), 1.);
+    e.drone(true, 36);
+    for sustain in [0.8, 0.1] {
+        for _ in 0..48000 {
+            e.sample(&plucked(sustain));
+        }
+        assert_eq!(e.voices[0].envelope, sustain);
+        assert_eq!(e.drone.envelope, 1.);
+    }
+}
+
+#[test]
+fn decay_is_the_same_sample_by_sample_in_blocks_and_with_modulation() {
+    let s = plucked(0.35);
+    let m = Modulation::default();
+    let clock = Clock {
+        tempo: 120.,
+        beat: None,
+    };
+    let [mut a, mut b, mut c] = [0; 3].map(|_| {
+        let mut e = Engine::new(48000.);
+        e.note_on(0, 55, 0.9);
+        e
+    });
+    for block in 0..600 {
+        if block == 450 {
+            for e in [&mut a, &mut b, &mut c] {
+                e.note_off(0, 55);
+            }
+        }
+        let one: Vec<_> = (0..64).map(|_| a.sample(&s)).collect();
+        let [mut two, mut three] = [[[0f32; 2]; 64]; 2];
+        b.render_block(&s, &mut two);
+        c.render_modulated(&s, &m, &clock, &mut three);
+        for i in 0..64 {
+            assert!((one[i][0] - two[i][0]).abs() < 1e-3, "{block} {i}");
+            assert!((one[i][0] - three[i][0]).abs() < 1e-3, "{block} {i}");
         }
     }
 }

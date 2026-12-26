@@ -1,6 +1,6 @@
 [package]
 name = "gendy1"
-version = "1.2.2"
+version = "1.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "A living waveform instrument — dynamic stochastic synthesis"
@@ -53,6 +53,8 @@ egui-baseview = { path = "vendor/egui-baseview" }
 # GENDY patch: lets the editor request a window size itself (see vendor/nih_plug_egui/GENDY-PATCH.md).
 [patch."https://github.com/robbert-vdh/nih-plug.git"]
 nih_plug_egui = { path = "vendor/nih_plug_egui" }
+# Removing the plugin with a background task still queued could crash the host (see vendor/nih_plug/PATCH.md).
+nih_plug = { path = "vendor/nih_plug" }
 
 # The AU said "no" after resizing its window (see vendor/clap-wrapper/PATCH.md).
 [patch.crates-io]

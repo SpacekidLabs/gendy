@@ -22,6 +22,31 @@ static MOD_SOUNDS: LazyLock<Vec<(String, Json)>> = LazyLock::new(|| {
         .filter_map(|sound| Some((sound["name"].as_str()?.to_owned(), sound["params"].clone())))
         .collect()
 });
+/// The factory sounds by kind, as the menu shows them: its three columns, and the numbers of the
+/// sounds (see above).
+pub const KINDS: [&[(&str, &[usize])]; 3] = [
+    &[
+        ("Keys and plucks", &[1, 11, 13, 14, 15, 16, 18, 19]),
+        ("Slow changes", &[24, 28, 34, 35]),
+    ],
+    &[
+        ("Leads", &[0, 4, 5, 6, 10, 30, 31, 32]),
+        ("Pads", &[3, 8, 20, 21, 22]),
+    ],
+    &[
+        ("Rhythm", &[12, 17, 23, 25, 26, 27]),
+        ("Noise", &[2, 7, 9, 29, 33, 36]),
+    ],
+];
+/// A still sine: nothing drifts, moves or colours it until you turn something up.
+fn init() -> Settings {
+    Settings {
+        amplitude: 0.,
+        time: 0.,
+        tone: 18_000.,
+        ..Settings::default()
+    }
+}
 pub fn factory_count() -> usize {
     FACTORY_NAMES.len() + MOD_SOUNDS.len()
 }
@@ -44,12 +69,14 @@ fn factory_sound(params: &GendyParams, index: usize) -> Vec<Value> {
 /// Which preset was chosen last. Saved with the session as text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Chosen {
+    Init,
     Factory(usize),
     User(String),
 }
 impl Chosen {
     pub fn parse(text: &str) -> Self {
         match text.split_once(':') {
+            None if text == "init" => Self::Init,
             Some(("user", name)) => Self::User(name.to_owned()),
             Some(("factory", number)) => {
                 let index = number.parse().unwrap_or(0);
@@ -60,20 +87,23 @@ impl Chosen {
     }
     pub fn text(&self) -> String {
         match self {
+            Self::Init => "init".into(),
             Self::Factory(index) => format!("factory:{index}"),
             Self::User(name) => format!("user:{name}"),
         }
     }
     pub fn name(&self) -> String {
         match self {
-            Self::Factory(index) => format!("{:02}   {}", index + 1, factory_name(*index)),
+            Self::Init => "Init".into(),
+            Self::Factory(index) => factory_name(*index).into(),
             Self::User(name) => name.clone(),
         }
     }
-    /// The preset `by` places further in the menu: factory sounds, then your own.
+    /// The preset `by` places further in the menu: Init, the factory sounds by kind, your own.
     pub fn step(&self, by: isize, names: &[String]) -> Self {
-        let all: Vec<Self> = (0..factory_count())
-            .map(Self::Factory)
+        let kinds = KINDS.iter().flat_map(|column| column.iter());
+        let all: Vec<Self> = std::iter::once(Self::Init)
+            .chain(kinds.flat_map(|(_, sounds)| sounds.iter().copied().map(Self::Factory)))
             .chain(names.iter().cloned().map(Self::User))
             .collect();
         match all.iter().position(|c| c == self) {
@@ -298,6 +328,7 @@ impl Bank {
     /// The values of a preset for these parameters.
     pub fn values(&self, chosen: &Chosen, params: &GendyParams) -> Result<Vec<Value>, String> {
         match chosen {
+            Chosen::Init => Ok(params.sound(&init())),
             Chosen::Factory(index) => Ok(factory_sound(params, *index)),
             Chosen::User(name) => from_json(params, &self.load(name)?),
         }
@@ -308,6 +339,7 @@ impl Bank {
 mod tests {
     use super::*;
     use crate::sound;
+    use gendy_dsp::SOURCES;
 
     /// A new folder in the system's temporary one, removed afterwards.
     struct Temp(PathBuf);
@@ -490,21 +522,24 @@ mod tests {
     #[test]
     fn the_chosen_preset_is_remembered_and_next_goes_on_from_it() {
         let names: Vec<String> = ["a", "b"].map(String::from).into();
-        let last = factory_count() - 1;
-        for chosen in [Chosen::Factory(4), Chosen::User("my: own".into())] {
+        for chosen in [
+            Chosen::Init,
+            Chosen::Factory(4),
+            Chosen::User("my: own".into()),
+        ] {
             assert_eq!(Chosen::parse(&chosen.text()), chosen);
         }
         for text in ["", "factory:999", "factory:x", "nonsense"] {
             assert_eq!(Chosen::parse(text), Chosen::Factory(0));
         }
         let next = |c: Chosen| c.step(1, &names);
-        assert_eq!(next(Chosen::Factory(3)), Chosen::Factory(4));
-        assert_eq!(next(Chosen::Factory(last)), Chosen::User("a".into()));
-        assert_eq!(next(Chosen::User("b".into())), Chosen::Factory(0));
-        assert_eq!(
-            Chosen::Factory(0).step(-1, &names),
-            Chosen::User("b".into())
-        );
+        // As in the menu: Glass garden is the first of the first kind, Swarm the last.
+        assert_eq!(next(Chosen::Init), Chosen::Factory(1));
+        assert_eq!(next(Chosen::Factory(1)), Chosen::Factory(11));
+        assert_eq!(next(Chosen::Factory(35)), Chosen::Factory(0));
+        assert_eq!(next(Chosen::Factory(36)), Chosen::User("a".into()));
+        assert_eq!(next(Chosen::User("b".into())), Chosen::Init);
+        assert_eq!(Chosen::Init.step(-1, &names), Chosen::User("b".into()));
         assert_eq!(next(Chosen::User("gone".into())), Chosen::Factory(0));
         // Saved with the session.
         let a = GendyParams::default();
@@ -527,12 +562,9 @@ mod tests {
                 .iter()
                 .any(|new| id.starts_with(new))
         });
-        assert_eq!(all - saved.len(), 98 + 16);
-        let routes: Vec<ParamPtr> = p
-            .modulation
-            .routes
-            .iter()
-            .flat_map(|r| r.all().map(|a| a.as_ptr()))
+        assert_eq!(all - saved.len(), 105 + 16);
+        let routes: Vec<ParamPtr> = (0..SOURCES)
+            .flat_map(|source| p.modulation.amounts(source).map(|a| a.as_ptr()))
             .collect();
         let values = from_json(&p, &old).unwrap();
         let mut found = 0;
@@ -540,7 +572,7 @@ mod tests {
             assert_eq!(unsafe { v.param.preview_plain(v.normalized) }, 0.);
             found += 1;
         }
-        assert_eq!(found, 98);
+        assert_eq!(found, 105);
     }
     #[test]
     fn every_mod_sound_is_complete_and_within_its_knobs() {
@@ -564,6 +596,38 @@ mod tests {
                 assert!(same, "{name}: {id} {wanted} {holds}");
             }
             assert!(!sound::matches(&values), "{name}");
+        }
+    }
+    #[test]
+    fn every_factory_sound_has_one_kind() {
+        let mut listed: Vec<usize> = KINDS
+            .iter()
+            .flat_map(|column| column.iter())
+            .flat_map(|(_, sounds)| sounds.iter().copied())
+            .collect();
+        listed.sort();
+        assert_eq!(listed, (0..factory_count()).collect::<Vec<_>>());
+        for (index, name) in [(0, "First light"), (15, "Soft Mallet"), (36, "Swarm")] {
+            assert_eq!(factory_name(index), name);
+        }
+    }
+    #[test]
+    fn init_has_no_routes_no_effects_and_no_drift() {
+        let p = GendyParams::default();
+        let (_temp, bank) = Temp::new("init");
+        let values = bank.values(&Chosen::Init, &p).unwrap();
+        let plain = |ptr: ParamPtr| {
+            let value = values.iter().find(|v| v.param == ptr).unwrap();
+            unsafe { ptr.preview_plain(value.normalized) }
+        };
+        for q in [&p.amplitude, &p.time, &p.interact.amount] {
+            assert_eq!(plain(q.as_ptr()), 0.);
+        }
+        assert_eq!(plain(p.sustain.as_ptr()), 1.);
+        assert!(p.fx.iter().all(|f| plain(f.on.as_ptr()) == 0.));
+        for source in 0..SOURCES {
+            let amounts = p.modulation.amounts(source);
+            assert!(amounts.iter().all(|a| plain(a.as_ptr()) == 0.));
         }
     }
     #[test]

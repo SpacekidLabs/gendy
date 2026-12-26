@@ -1,4 +1,5 @@
 //! Band-limited corners (polyBLAMP) and the filter that brings the oversampled voices down.
+use super::four::Four;
 use std::f64::consts::PI;
 
 /// The voices run at this multiple of the sample rate.
@@ -6,7 +7,7 @@ pub(crate) const OVERSAMPLING: usize = 4;
 
 /// What a ramp that starts at time 0 lacks after smoothing with a cubic B-spline,
 /// `t` samples from the corner, for a slope change of one per sample.
-#[inline(always)]
+#[cfg(test)]
 pub(crate) fn blamp_residual(t: f32) -> f32 {
     let x = t.abs();
     if x < 1. {
@@ -20,6 +21,25 @@ pub(crate) fn blamp_residual(t: f32) -> f32 {
     }
 }
 
+/// The same for a jump of one at time 0: the derivative of `blamp_residual`.
+#[inline(always)]
+pub(crate) fn blep_residual(t: f32) -> f32 {
+    let x = t.abs();
+    let y = if x < 1. {
+        (((15. * x - 40.) * x * x + 80.) * x - 60.) * (1. / 120.)
+    } else if x < 2. {
+        let y = (2. - x) * (2. - x);
+        -5. * y * y * (1. / 120.)
+    } else {
+        0.
+    };
+    if t < 0. {
+        -y
+    } else {
+        y
+    }
+}
+
 /// Four samples in flight: a corner reaches two samples back and two ahead, so the
 /// output is two oversampled steps late.
 #[derive(Clone, Copy, Default)]
@@ -30,12 +50,26 @@ impl Corners {
         self.0 = [self.0[1], self.0[2], self.0[3], 0.];
     }
     /// A change in slope (per sample), `ago` samples before the current one (0..=1).
+    /// These are four `blamp_residual`s, each on the side it is known to be on.
     #[inline(always)]
     pub fn add(&mut self, slope_change: f32, ago: f32) {
-        self.0[0] += slope_change * blamp_residual(2. - ago);
-        self.0[1] += slope_change * blamp_residual(1. - ago);
-        self.0[2] += slope_change * blamp_residual(ago);
-        self.0[3] += slope_change * blamp_residual(1. + ago);
+        let far = |x: f32| {
+            let y = 2. - x;
+            let y2 = y * y;
+            y2 * y2 * y * (1. / 120.)
+        };
+        let near = |x: f32| ((((3. * x - 10.) * x * x + 40.) * x - 60.) * x + 28.) * (1. / 120.);
+        let residuals = [far(2. - ago), near(1. - ago), near(ago), far(1. + ago)];
+        for (corner, residual) in self.0.iter_mut().zip(residuals) {
+            *corner += slope_change * residual;
+        }
+    }
+    /// A jump of the value, `ago` samples before the current one (0..=1).
+    pub fn add_jump(&mut self, jump: f32, ago: f32) {
+        self.0[0] += jump * blep_residual(ago - 2.);
+        self.0[1] += jump * blep_residual(ago - 1.);
+        self.0[2] += jump * blep_residual(ago.max(1e-9));
+        self.0[3] += jump * blep_residual(1. + ago);
     }
     #[inline(always)]
     pub fn output(&mut self, value: f32) -> f32 {
@@ -55,6 +89,8 @@ pub(crate) struct Decimator {
     // Written twice, so a window is always contiguous.
     history: [[f32; 2 * TAPS]; 2],
     position: usize,
+    /// How many samples in a row `process_silence` has put in.
+    silent: usize,
 }
 impl Decimator {
     pub fn new() -> Self {
@@ -80,6 +116,7 @@ impl Decimator {
             taps: half,
             history: [[0.; 2 * TAPS]; 2],
             position: 0,
+            silent: 0,
         }
     }
     pub fn clear(&mut self) {
@@ -87,23 +124,18 @@ impl Decimator {
     }
     #[inline(always)]
     fn dot_symmetric(h: &[f32; TAPS], taps: &[f32; TAPS / 2]) -> f32 {
-        const HALF: usize = TAPS / 2;
-        let mut l0 = 0f32;
-        let mut l1 = 0f32;
-        let mut l2 = 0f32;
-        let mut l3 = 0f32;
-        let mut k = 0;
-        while k < HALF {
-            l0 += (h[k] + h[TAPS - 1 - k]) * taps[k];
-            l1 += (h[k + 1] + h[TAPS - 2 - k]) * taps[k + 1];
-            l2 += (h[k + 2] + h[TAPS - 3 - k]) * taps[k + 2];
-            l3 += (h[k + 3] + h[TAPS - 4 - k]) * taps[k + 3];
-            k += 4;
+        let mut sums = Four::all(0.);
+        for (k, taps) in taps.chunks_exact(4).enumerate() {
+            let rise = Four::of(&h[4 * k..]);
+            let fall = Four::of(&h[TAPS - 4 - 4 * k..]).backwards();
+            sums = sums + (rise + fall) * Four::of(taps);
         }
+        let [l0, l1, l2, l3] = sums.array();
         (l0 + l1) + (l2 + l3)
     }
     #[inline]
     pub fn process(&mut self, input: &[[f32; OVERSAMPLING]; 2]) -> [f32; 2] {
+        self.silent = 0;
         let mut out = [0.; 2];
         let pos = self.position;
         let start = pos + OVERSAMPLING;
@@ -116,6 +148,15 @@ impl Decimator {
         self.position = (pos + OVERSAMPLING) & (TAPS - 1);
         out
     }
+    /// `process_block` with nothing in it, where nobody hears what comes out. It only has to
+    /// forget what was there before.
+    pub fn process_silence(&mut self, len: usize) {
+        if self.silent < TAPS {
+            let silent = self.silent;
+            self.process_block(&[[0.; BLOCK * OVERSAMPLING]; 2], len, &mut [[0.; 2]; BLOCK]);
+            self.silent = silent + len * OVERSAMPLING;
+        }
+    }
     /// Decimate `len <= BLOCK` frames (each `OVERSAMPLING` input samples) channel-major so
     /// the FIR taps stay hot in registers across the whole block.
     #[inline]
@@ -125,6 +166,7 @@ impl Decimator {
         len: usize,
         out: &mut [[f32; 2]],
     ) {
+        self.silent = 0;
         let mut pos = self.position;
         for c in 0..2 {
             let history = &mut self.history[c];
@@ -174,6 +216,17 @@ mod tests {
                 .sum();
             let expected = smooth - t.max(0.);
             assert!((blamp_residual(t as f32) as f64 - expected).abs() < 1e-5);
+        }
+    }
+    #[test]
+    fn a_corner_is_made_of_four_residuals() {
+        for i in 0..=100 {
+            let ago = i as f32 / 100.;
+            let mut c = Corners::default();
+            c.add(1., ago);
+            for (c, t) in c.0.iter().zip([2. - ago, 1. - ago, ago, 1. + ago]) {
+                assert!((c - blamp_residual(t)).abs() < 1e-7);
+            }
         }
     }
     #[test]

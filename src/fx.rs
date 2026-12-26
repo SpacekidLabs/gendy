@@ -403,7 +403,7 @@ pub fn text(fmt: Fmt, v: f32) -> String {
 }
 
 /// What one strip is set to right now (plain values; knobs already modulated).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Setting {
     pub on: bool,
     pub mode: usize,
@@ -672,6 +672,18 @@ impl Engine {
         self.settle();
     }
 
+    /// Silence in and nothing left inside: only what moves by itself (LFOs, drift) moves on, so
+    /// the next note finds it where it would have been.
+    fn idle(&mut self, n: usize, transport: impl Fn(usize) -> phaser::Transport) {
+        match self {
+            Engine::Diode(..) => {}
+            Engine::Chorus(e, c) => e.idle(n, c),
+            Engine::Delay(e, c) => e.idle(n, c),
+            Engine::Reverb(e, _) => e.idle(n),
+            Engine::Phaser(e, c) => e.idle(n, c, transport),
+        }
+    }
+
     fn latency(&self) -> u32 {
         match self {
             Engine::Diode(_, _) => diode_k::LATENCY as u32,
@@ -873,8 +885,23 @@ fn prime(slot: &mut Slot, clock: &Clock, n: usize) {
     }
 }
 
+/// Below this an effect's input and output count as silence. Filters get stuck a hair above 0,
+/// so not just 0; but any higher, and what is left inside could still turn a last digit of the
+/// next note.
+const SILENT: f32 = 1e-34;
+/// How long both have to be silent before an effect falls asleep, in seconds: longer than any
+/// gap inside it (DELAY's line holds 6 s).
+const SLEEP_AFTER: [f32; N] = [1., 0.5, 6.5, 3., 0.5];
+
+fn is_silent(buf: &[[f32; 2]]) -> bool {
+    buf.iter().flatten().all(|x| x.abs() < SILENT)
+}
+
 struct Slot {
     engine: Engine,
+    /// Samples it has been silent for with these settings (and tempo, and DIODE quality).
+    silent_for: usize,
+    settings: (Setting, f32, bool),
     /// 0 = off .. 1 = on.
     gain: f32,
     on: bool,
@@ -894,6 +921,8 @@ struct Slot {
 
 pub struct Chain {
     slots: Vec<Slot>,
+    /// `SLEEP_AFTER` in samples.
+    sleep_after: [usize; N],
     step: f32,
     /// Makeup glide per sample (about 20 ms).
     makeup_k: f32,
@@ -911,6 +940,8 @@ impl Chain {
             slots: (0..N)
                 .map(|i| Slot {
                     engine: make(i, sr),
+                    silent_for: 0,
+                    settings: Default::default(),
                     gain: 0.,
                     on: false,
                     running: false,
@@ -920,6 +951,7 @@ impl Chain {
                     heard: 0.,
                 })
                 .collect(),
+            sleep_after: SLEEP_AFTER.map(|s| (s * sr) as usize),
             step: 1. / (FADE * sr),
             dc_k: 1. - (-std::f32::consts::TAU * 8. / sr).exp(),
             makeup_k: 1. - (-1. / (0.02 * sr)).exp(),
@@ -936,6 +968,7 @@ impl Chain {
                 e.set_light(light);
             }
             apply(&mut slot.engine, &s[i], clock);
+            slot.silent_for = 0;
             slot.engine.settle();
             prime(slot, clock, 4096);
             slot.makeup = makeup(i, s[i].mix);
@@ -952,6 +985,7 @@ impl Chain {
             beat: None,
         };
         for slot in &mut self.slots {
+            slot.silent_for = 0;
             slot.engine.reset();
             prime(slot, &clock, 4096);
         }
@@ -983,6 +1017,14 @@ impl Chain {
         Some((position, drift))
     }
 
+    /// How many effects are on but asleep.
+    pub fn asleep(&self) -> usize {
+        let slots = self.slots.iter().zip(self.sleep_after);
+        slots
+            .filter(|(s, n)| s.running && s.silent_for >= *n)
+            .count()
+    }
+
     /// True while any effect is active or still fading out.
     pub fn any_running(&self) -> bool {
         self.slots.iter().any(|s| s.running)
@@ -992,6 +1034,14 @@ impl Chain {
     pub fn update(&mut self, s: &[Setting; N], clock: &Clock) {
         let light = self.fuzz_light;
         for (i, slot) in self.slots.iter_mut().enumerate() {
+            let settings = (s[i], clock.tempo, light);
+            if settings != slot.settings {
+                slot.settings = settings;
+                slot.silent_for = 0;
+            } else if slot.running && slot.silent_for >= self.sleep_after[i] {
+                slot.engine.prepare();
+                continue;
+            }
             if let Engine::Diode(e, _) = &mut slot.engine {
                 e.set_light(light);
             }
@@ -1019,6 +1069,7 @@ impl Chain {
             if !slot.running {
                 continue;
             }
+            slot.silent_for = 0;
             let mut y = slot.engine.process(x, clock);
             if matches!(slot.engine, Engine::Diode(..)) {
                 let m = slot.dc.get_or_insert(y);
@@ -1075,6 +1126,17 @@ impl Chain {
         for &i in order {
             let slot = &mut self.slots[i];
             if !slot.running {
+                continue;
+            }
+            let transport = |idx: usize| phaser::Transport {
+                tempo,
+                beat: start_beat.map(|b| b + idx as f64 * per_beat),
+            };
+            let silent = is_silent(buf);
+            if !silent {
+                slot.silent_for = 0;
+            } else if slot.silent_for >= self.sleep_after[i] {
+                slot.engine.idle(buf.len(), transport);
                 continue;
             }
             let target = if slot.on { 1. } else { 0. };
@@ -1176,11 +1238,7 @@ impl Chain {
                 Engine::Phaser(e, c) => {
                     for (idx, frame) in buf.iter_mut().enumerate() {
                         let x = *frame;
-                        let tr = phaser::Transport {
-                            tempo,
-                            beat: start_beat.map(|b| b + idx as f64 * per_beat),
-                        };
-                        let y = e.process(x, 2, c, &tr);
+                        let y = e.process(x, 2, c, &transport(idx));
                         *frame = finish_sample!(x, y);
                         if gain == 0. && !slot.on {
                             slot.running = false;
@@ -1192,6 +1250,58 @@ impl Chain {
             slot.gain = gain;
             slot.makeup = makeup;
             self.peaks[i] = peak;
+            // With hardly any of the effect in the mix, what it still holds would go unnoticed.
+            if silent && slot.on && slot.settings.0.mix >= 1. && is_silent(buf) {
+                slot.silent_for += buf.len();
+            } else {
+                slot.silent_for = 0;
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effects_sleep_in_silence_and_wake_with_the_next_note() {
+        let clock = Clock {
+            tempo: 120.,
+            beat: None,
+        };
+        // Everything with little that rings: PLAIN chorus, a quiet room and no repeats.
+        let settings: [Setting; N] = std::array::from_fn(|i| Setting {
+            on: SPECS[i].name != "DELAY" && SPECS[i].name != "REVERB",
+            mode: SPECS[i].def_mode,
+            k: std::array::from_fn(|j| SPECS[i].knobs[j].def),
+            mix: SPECS[i].mix,
+        });
+        let on = settings.iter().filter(|s| s.on).count();
+        let mut chain = Chain::new(48000.);
+        chain.settle(&settings, &clock);
+        let mut play = |loud: bool, blocks: usize| {
+            let (mut most, mut t) = (0f32, 0);
+            for _ in 0..blocks {
+                let mut b = [[0f32; 2]; 32];
+                for x in &mut b {
+                    *x = [if loud {
+                        (t as f32 * 0.05).sin() * 0.3
+                    } else {
+                        0.
+                    }; 2];
+                    t += 1;
+                }
+                chain.update(&settings, &clock);
+                chain.process_block(&mut b, &DEFAULT_ORDER, 120., None, 0.);
+                most = b.iter().flatten().fold(most, |most, x| most.max(x.abs()));
+            }
+            (most, chain.asleep())
+        };
+        assert_eq!(play(true, 300).1, 0);
+        assert_eq!(play(false, 60 * 1500).1, on, "all asleep a minute later");
+        let (most, asleep) = play(true, 300);
+        assert_eq!(asleep, 0);
+        assert!(most > 0.05, "{most}");
     }
 }

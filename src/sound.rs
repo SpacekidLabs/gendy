@@ -2,9 +2,10 @@
 //! Output, transpose, the drone and the playing settings (Mono, Glide, MTS-ESP, mod
 //! wheel, velocity, bend range) are not part of a sound.
 use crate::{interact::Mode, GendyParams, Limits, Probability, StartShape};
-use gendy_dsp::Settings;
+use gendy_dsp::{Settings, SOURCES};
 use nih_plug::prelude::*;
 use serde_json::{json, Value as Json};
+use std::time::{Duration, Instant};
 
 /// A parameter and a normalized value for it.
 #[derive(Clone, Copy)]
@@ -79,6 +80,8 @@ impl GendyParams {
             of(&self.tone, s.tone),
             of(&self.width, s.width),
             of(&self.attack, s.attack),
+            of(&self.decay, s.decay),
+            of(&self.sustain, s.sustain),
             of(&self.release, s.release),
             of(&self.freeze, s.freeze),
             choice(&self.distribution, Probability::from_dsp(s.distribution)),
@@ -130,25 +133,48 @@ impl GendyParams {
         for pace in [&m.lfo_pace, &m.walk_pace] {
             values.extend([initial(&pace.hz), initial(&pace.note), initial(&pace.sync)]);
         }
-        for route in &m.routes {
-            values.extend(route.all().map(initial));
+        for source in 0..SOURCES {
+            values.extend(m.amounts(source).map(initial));
         }
         values
     }
 }
-/// Set them all, each as one gesture the host can record.
-pub fn apply(setter: &ParamSetter, values: &[Value]) {
-    for &Value {
-        param, normalized, ..
-    } in values
-    {
-        // The pointers come from the live parameters the setter belongs to.
-        unsafe {
-            setter.raw_context.raw_begin_set_parameter(param);
-            setter
-                .raw_context
-                .raw_set_parameter_normalized(param, normalized);
-            setter.raw_context.raw_end_set_parameter(param);
+/// Two normalized values that sound the same.
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-6
+}
+/// What was sent to the host a moment ago. The parameters only take it over with the next
+/// block of audio.
+#[derive(Default)]
+pub struct Sent(Vec<(Value, Instant)>);
+impl Sent {
+    const PENDING: Duration = Duration::from_secs(2);
+    /// Set the parameters that change, each as one gesture the host can record. A host takes
+    /// its time over every gesture, and most sounds leave nine in ten parameters alone.
+    pub fn apply(&mut self, setter: &ParamSetter, values: &[Value]) {
+        self.0.retain(|(_, at)| at.elapsed() < Self::PENDING);
+        for value in values {
+            let Value {
+                param, normalized, ..
+            } = *value;
+            // The pointers come from the live parameters the setter belongs to.
+            let now = unsafe { param.unmodulated_normalized_value() };
+            let earlier = self.0.iter().position(|(sent, _)| sent.param == param);
+            let coming = earlier.map_or(now, |i| self.0[i].0.normalized);
+            if same(now, normalized) && same(coming, normalized) {
+                continue;
+            }
+            unsafe {
+                setter.raw_context.raw_begin_set_parameter(param);
+                setter
+                    .raw_context
+                    .raw_set_parameter_normalized(param, normalized);
+                setter.raw_context.raw_end_set_parameter(param);
+            }
+            if let Some(i) = earlier {
+                self.0.swap_remove(i);
+            }
+            self.0.push((*value, Instant::now()));
         }
     }
 }
@@ -301,14 +327,10 @@ pub(crate) mod tests {
         for (i, sound) in sounds.iter().enumerate().rev() {
             let (values, label) = history.pop().unwrap();
             assert_eq!(label, i);
-            let host = Host::default();
-            apply(&ParamSetter::new(&host), &values);
-            let calls = host.calls.into_inner().unwrap();
-            assert_gestures(&calls);
             // Bit for bit what the parameters held.
-            assert_eq!(calls.len(), 3 * sound.len());
-            for (c, v) in calls.chunks(3).zip(sound) {
-                assert_eq!((c[1].1, c[1].2), (id(v.param), v.normalized));
+            assert_eq!(values.len(), sound.len());
+            for (a, b) in values.iter().zip(sound) {
+                assert_eq!((id(a.param), a.normalized), (id(b.param), b.normalized));
             }
         }
         assert!(history.pop().is_none() && history.is_empty());
@@ -324,19 +346,51 @@ pub(crate) mod tests {
         assert_eq!(history.pop().unwrap().1, 499);
         assert_eq!((0..).take_while(|_| history.pop().is_some()).count(), 99);
     }
-    #[test]
-    fn applying_a_sound_is_one_gesture_per_parameter() {
-        let p = GendyParams::default();
+    /// The parameter and the value of every gesture, once they are complete.
+    fn told(values: &[Value], sent: &mut Sent) -> Vec<(usize, f32)> {
         let host = Host::default();
-        let values = p.sound(&gendy_dsp::factory_preset(7));
-        apply(&ParamSetter::new(&host), &values);
+        sent.apply(&ParamSetter::new(&host), values);
         let calls = host.calls.into_inner().unwrap();
         assert_gestures(&calls);
-        assert_eq!(calls.len(), 3 * values.len());
+        calls.chunks(3).map(|c| (c[1].1, c[1].2)).collect()
+    }
+    #[test]
+    fn only_what_changes_is_sent_as_one_gesture_per_parameter() {
+        let p = GendyParams::default();
+        let now = current(&p);
+        for seed in 0..50 {
+            let values = p.sound(&gendy_dsp::random_sound(seed));
+            let told = told(&values, &mut Sent::default());
+            let expected: Vec<_> = values
+                .iter()
+                .zip(&now)
+                .filter(|(new, now)| !same(new.normalized, now.normalized))
+                .map(|(new, _)| (id(new.param), new.normalized))
+                .collect();
+            assert_eq!(told, expected);
+            assert!((8..=24).contains(&told.len()), "{}", told.len());
+        }
         // Plain values survive: the amount of Chaotic Metallic is 0.9.
+        let told = told(
+            &p.sound(&gendy_dsp::factory_preset(7)),
+            &mut Sent::default(),
+        );
         let amount = id(p.interact.amount.as_ptr());
-        assert!(calls
+        assert!(told
             .iter()
-            .any(|c| c.0 == "set" && c.1 == amount && (c.2 - 0.9).abs() < 1e-6));
+            .any(|t| t.0 == amount && (t.1 - 0.9).abs() < 1e-6));
+    }
+    #[test]
+    fn a_second_roll_replaces_a_first_one_that_has_not_arrived_yet() {
+        // The parameters here never change: as in a host that hasn't played a block yet.
+        let p = GendyParams::default();
+        let mut sent = Sent::default();
+        let first = told(&p.sound(&gendy_dsp::random_sound(1)), &mut sent);
+        let back = told(&current(&p), &mut sent);
+        let ids = |t: &[(usize, f32)]| t.iter().map(|t| t.0).collect::<Vec<_>>();
+        assert_eq!(ids(&back), ids(&first));
+        assert_ne!(back, first);
+        // The way back is what arrives last.
+        assert!(told(&current(&p), &mut sent).is_empty());
     }
 }

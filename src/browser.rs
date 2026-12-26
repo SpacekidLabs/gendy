@@ -1,11 +1,12 @@
 //! The preset menu: factory sounds, your own, and what you can do with them.
 use crate::{
-    editor::{icon_button, surface, Icon, BG, CORAL, GRID, INK},
-    presets::{factory_count, to_json, Bank, Chosen},
-    sound::{self, History, Value},
+    dice::{self, Extras},
+    editor::{icon_button, menu, raised, Choice, Icon, Mark},
+    presets::{to_json, Bank, Chosen, KINDS},
+    sound::{self, History, Sent, Value},
+    theme::{self, t},
     GendyParams, Shared,
 };
-use gendy_dsp::{random_sound, FACTORY_NAMES};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::*;
 use std::{
@@ -27,6 +28,10 @@ pub struct Browser {
     dialog: Option<Dialog>,
     /// Sounds before Randomise, with the preset chosen then.
     history: History<Chosen>,
+    /// What the die rolls besides the sound, and whether its menu is open.
+    extras: Extras,
+    dice_menu: bool,
+    sent: Sent,
     message: String,
 }
 impl Default for Browser {
@@ -38,6 +43,9 @@ impl Default for Browser {
             reference: None,
             dialog: None,
             history: History::default(),
+            extras: Extras::last().unwrap_or_default(),
+            dice_menu: false,
+            sent: Sent::default(),
             message: String::new(),
         }
     }
@@ -67,7 +75,7 @@ impl Browser {
     ) {
         match self.bank.values(&chosen, p) {
             Ok(values) => {
-                sound::apply(setter, &values);
+                self.sent.apply(setter, &values);
                 shared.restart.store(true, Ordering::Relaxed);
                 self.remember(p, chosen);
                 self.message.clear();
@@ -96,15 +104,36 @@ impl Browser {
         shared: &Shared,
         [random, back]: [Rect; 2],
     ) {
-        let r = icon_button(ui, random, true, Icon::Die)
-            .on_hover_text("Find a new sound. Output and the playing settings stay.");
-        if r.clicked() {
+        let mut r = icon_button(ui, random, true, Icon::Die);
+        if !self.dice_menu {
+            let what = match (self.extras.modulation, self.extras.fx) {
+                (false, false) => "Find a new sound.",
+                (true, false) => "Find a new sound with MOD routes.",
+                (false, true) => "Find a new sound with effects.",
+                (true, true) => "Find a new sound with MOD routes and effects.",
+            };
+            r = r.on_hover_text(format!(
+                "{what} Output and the playing settings stay.\nRight-click to choose what it rolls."
+            ));
+        }
+        // On a Mac, Control and a click is a right-click too. (The window passes Control on as
+        // `command`, on every system.)
+        let control = cfg!(target_os = "macos") && ui.input(|i| i.modifiers.command);
+        if r.secondary_clicked() || (r.clicked() && control) {
+            self.dice_menu = !self.dice_menu;
+            // Chosen in another window since.
+            self.extras = Extras::last().unwrap_or(self.extras);
+        } else if r.clicked() {
+            self.extras = Extras::last().unwrap_or(self.extras);
             self.history.push(sound::current(p), Self::chosen(p));
             let seed = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map_or(1, |now| now.as_nanos() as u64);
-            sound::apply(setter, &p.sound(&random_sound(seed)));
+            self.sent.apply(setter, &dice::roll(p, seed, self.extras));
             shared.restart.store(true, Ordering::Relaxed);
+        }
+        if self.dice_menu {
+            self.dice_choices(ui, random);
         }
         let enabled = !self.history.is_empty();
         let response = icon_button(ui, back, enabled, Icon::Undo).on_hover_text(
@@ -112,11 +141,46 @@ impl Browser {
         );
         if enabled && response.clicked() {
             if let Some((values, chosen)) = self.history.pop() {
-                sound::apply(setter, &values);
+                self.sent.apply(setter, &values);
                 shared.restart.store(true, Ordering::Relaxed);
                 self.remember(p, chosen);
             }
         }
+    }
+    /// What the die rolls. Ticking keeps the menu open.
+    fn dice_choices(&mut self, ui: &Ui, die: Rect) {
+        let Extras { modulation, fx } = self.extras;
+        let rows = [
+            (
+                "Sound only",
+                "A new sound without MOD routes and effects.",
+                Mark::Chosen(!modulation && !fx),
+            ),
+            (
+                "MOD",
+                "Also two to four routes on the MOD page. Never to Pitch or Output.",
+                Mark::Tick(modulation),
+            ),
+            (
+                "FX",
+                "Also one to three effects on the FX page.",
+                Mark::Tick(fx),
+            ),
+        ];
+        match menu(ui, "gendy-dice-menu", die, 128., &rows) {
+            Choice::Open => return,
+            Choice::Closed => {
+                self.dice_menu = false;
+                return;
+            }
+            Choice::Picked(1) => self.extras.modulation = !modulation,
+            Choice::Picked(2) => self.extras.fx = !fx,
+            Choice::Picked(_) => {
+                self.extras = Extras::default();
+                self.dice_menu = false;
+            }
+        }
+        self.extras.remember();
     }
     /// The floppy: save this sound as a preset.
     pub fn save_button(&mut self, ui: &mut Ui, p: &GendyParams, rect: Rect) {
@@ -126,7 +190,7 @@ impl Browser {
         {
             let name = match Self::chosen(p) {
                 Chosen::User(name) => name,
-                Chosen::Factory(_) => String::new(),
+                Chosen::Init | Chosen::Factory(_) => String::new(),
             };
             self.open(Dialog::Save(name));
         }
@@ -143,7 +207,7 @@ impl Browser {
         if self.listed.is_none() {
             self.refresh();
         }
-        surface(ui, r, 9, BG);
+        raised(ui, r, 9, t().button);
         let aw = 30.;
         for (ar, glyph, by, hint) in [
             (
@@ -164,14 +228,15 @@ impl Browser {
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text(hint);
             if response.hovered() {
-                ui.painter().rect_filled(ar.shrink(4.), 6, GRID);
+                ui.painter()
+                    .rect_filled(ar.shrink(4.), t().round(6), t().hover);
             }
             ui.painter().text(
                 ar.center(),
                 Align2::CENTER_CENTER,
                 glyph,
                 FontId::proportional(11.),
-                INK,
+                t().on(t().button),
             );
             if response.clicked() {
                 self.refresh();
@@ -182,7 +247,7 @@ impl Browser {
         for x in [r.left() + aw, r.right() - aw] {
             ui.painter().line_segment(
                 [pos2(x, r.top() + 6.), pos2(x, r.bottom() - 6.)],
-                Stroke::new(1.2, INK.gamma_multiply(0.35)),
+                Stroke::new(1.2, t().on(t().button).gamma_multiply(0.35)),
             );
         }
         let label = self.label(p);
@@ -194,6 +259,8 @@ impl Browser {
         ui.scope_builder(UiBuilder::new().max_rect(middle), |ui| {
             // The box above is the frame: the combo box draws none of its own.
             let visuals = ui.visuals_mut();
+            // The name in bold takes the colour of a pressed button.
+            visuals.widgets.active.fg_stroke.color = visuals.widgets.hovered.fg_stroke.color;
             for widget in [
                 &mut visuals.widgets.inactive,
                 &mut visuals.widgets.hovered,
@@ -235,27 +302,36 @@ impl Browser {
         // Close together, so the whole menu fits in the window.
         ui.spacing_mut().button_padding.y = 2.;
         ui.spacing_mut().item_spacing.y = 3.;
+        ui.set_min_width(410.);
         let mut pick = None;
-        let own = FACTORY_NAMES.len();
-        for (title, sounds) in [("", 0..own), ("With MOD", own..factory_count())] {
-            if !title.is_empty() {
-                ui.separator();
-                ui.weak(title);
-            }
-            // Two columns, so everything below stays in sight.
-            let rows = sounds.len().div_ceil(2);
-            ui.columns(2, |columns| {
-                for (at, i) in sounds.enumerate() {
-                    let entry = Chosen::Factory(i);
-                    if columns[at / rows]
-                        .selectable_label(*chosen == entry, entry.name())
-                        .clicked()
-                    {
-                        pick = Some(entry);
+        if ui
+            .selectable_label(*chosen == Chosen::Init, Chosen::Init.name())
+            .on_hover_text("A still sine to start from: no drift, no routes, no effects.")
+            .clicked()
+        {
+            pick = Some(Chosen::Init);
+        }
+        ui.separator();
+        // Side by side, so everything below stays in sight.
+        ui.columns(KINDS.len(), |columns| {
+            for (ui, kinds) in columns.iter_mut().zip(KINDS) {
+                for (i, (kind, sounds)) in kinds.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(5.);
+                    }
+                    ui.weak(*kind);
+                    for &sound in *sounds {
+                        let entry = Chosen::Factory(sound);
+                        if ui
+                            .selectable_label(*chosen == entry, entry.name())
+                            .clicked()
+                        {
+                            pick = Some(entry);
+                        }
                     }
                 }
-            });
-        }
+            }
+        });
         ui.separator();
         ui.weak("Your presets");
         if self.names.is_empty() {
@@ -274,7 +350,7 @@ impl Browser {
         if ui.selectable_label(false, "Save as…").clicked() {
             let name = match chosen {
                 Chosen::User(name) => name.clone(),
-                Chosen::Factory(_) => String::new(),
+                Chosen::Init | Chosen::Factory(_) => String::new(),
             };
             self.open(Dialog::Save(name));
         }
@@ -336,7 +412,12 @@ impl Browser {
             .show(ui.ctx(), |ui| {
                 let label = match &mut dialog {
                     Some(Dialog::Save(name) | Dialog::Rename(_, name)) => {
-                        let field = ui.text_edit_singleline(name);
+                        let field = ui
+                            .scope(|ui| {
+                                theme::dress_field(ui.visuals_mut());
+                                ui.text_edit_singleline(name)
+                            })
+                            .inner;
                         if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             accept = true;
                         } else if !field.has_focus() && name.is_empty() {
@@ -358,7 +439,7 @@ impl Browser {
                     None => "OK",
                 };
                 if !self.message.is_empty() {
-                    ui.colored_label(CORAL.gamma_multiply(0.6), &self.message);
+                    ui.colored_label(t().error, &self.message);
                 }
                 ui.horizontal(|ui| {
                     if ui.button(label).clicked() {

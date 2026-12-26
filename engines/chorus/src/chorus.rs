@@ -567,10 +567,9 @@ impl Engine {
         }
     }
 
-    /// One stereo frame. `channels` 1 or 2.
-    #[inline]
-    pub fn process(&mut self, x: [f32; 2], channels: usize, c: &Controls) -> [f32; 2] {
-        let sr = self.sr;
+    /// Moves the LFOs on by a sample: both lines' delays in ms.
+    #[inline(always)]
+    fn step_motion(&mut self, c: &Controls) -> (f32, f32) {
         let inv_sr = self.inv_sr;
         // Slow random rate drift (a 0.15 Hz wander), more with age.
         let wander = self.wander;
@@ -580,12 +579,29 @@ impl Engine {
         let drift = 0.01 + 0.07 * c.age;
         let r0 = c.rate * (1. + drift * self.drift[0].clamp(-1., 1.));
         let r1 = c.rate * (1. + drift * self.drift[1].clamp(-1., 1.)) * (1. + 0.01 + 0.05 * c.age);
-        let la = self.lfo_a;
-        let a_plain = self.lfos[0].run(r0, inv_sr, la[0]);
-        let b_plain = -self.lfos[1].run(r1, inv_sr, la[1]);
-        let a_phi = self.lfos[2].run(r0 * PHI, inv_sr, la[2]);
-        let b_phi2 = self.lfos[3].run(r1 * PHI * PHI, inv_sr, la[3]);
-        let b_inv = self.lfos[4].run(r1 / PHI, inv_sr, la[4]);
+        // The first four side by side.
+        let hz = [r0, r1, r0 * PHI, r1 * PHI * PHI];
+        let mut phase: [f32; 4] = std::array::from_fn(|k| self.lfos[k].phase);
+        let mut round: [f32; 4] = std::array::from_fn(|k| self.lfos[k].round);
+        for k in 0..4 {
+            phase[k] += hz[k] * inv_sr;
+        }
+        if phase.iter().any(|&phase| phase > 1e4) {
+            for phase in &mut phase {
+                if *phase > 1e4 {
+                    *phase -= phase.floor();
+                }
+            }
+        }
+        for k in 0..4 {
+            round[k] += self.lfo_a[k] * (tri(phase[k]) - round[k]);
+        }
+        for (k, lfo) in self.lfos[..4].iter_mut().enumerate() {
+            (lfo.phase, lfo.round) = (phase[k], round[k]);
+        }
+        let [a_plain, b_plain, a_phi, b_phi2] = round;
+        let b_plain = -b_plain;
+        let b_inv = self.lfos[4].run(r1 / PHI, inv_sr, self.lfo_a[4]);
         let a_gold = (0.6 * a_plain + 0.5 * a_phi) * (1. / 1.1);
         let b_gold = (0.6 * b_phi2 + 0.5 * b_inv) * (1. / 1.1);
         let g = c.golden;
@@ -595,6 +611,25 @@ impl Engine {
         let da = c.delay[0] + depth * ma;
         let db = c.delay[1] + depth * mb;
         self.motion = Motion { a: da, b: db };
+        (da, db)
+    }
+
+    /// `n` samples of silence, once the lines are silent too: only the LFOs move on.
+    pub fn idle(&mut self, n: usize, c: &Controls) {
+        for _ in 0..n {
+            self.step_motion(c);
+        }
+        for line in &mut self.lines {
+            line.pos = (line.pos + n) & (line.buf.len() - 1);
+        }
+    }
+
+    /// One stereo frame. `channels` 1 or 2.
+    #[inline]
+    pub fn process(&mut self, x: [f32; 2], channels: usize, c: &Controls) -> [f32; 2] {
+        let sr = self.sr;
+        let inv_sr = self.inv_sr;
+        let (da, db) = self.step_motion(c);
 
         let (ia, ib) = if c.mono_in || channels < 2 {
             let m = 0.5 * (x[0] + x[1.min(channels - 1)]);

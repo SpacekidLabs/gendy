@@ -234,6 +234,23 @@ impl Oversampler {
 
     /// `factor()` high-rate samples in, one base-rate sample out.
     pub fn down(&mut self, x: &[f32; MAX_OS]) -> f32 {
+        let (h, d) = self.push_down(x);
+        h.iter().zip(d).map(|(a, b)| a * b).sum()
+    }
+
+    /// Two channels' `down` side by side: each one's sum in the same order as on its own.
+    pub fn down2(pair: [&mut Self; 2], x: &[[f32; MAX_OS]; 2]) -> [f32; 2] {
+        let [a, b] = pair;
+        let ((h, a), (_, b)) = (a.push_down(&x[0]), b.push_down(&x[1]));
+        let mut sums = [0f32; 2];
+        for ((h, a), b) in h.iter().zip(a).zip(b) {
+            sums[0] += h * a;
+            sums[1] += h * b;
+        }
+        sums
+    }
+
+    fn push_down(&mut self, x: &[f32; MAX_OS]) -> (&[f32], &[f32]) {
         let taps = self.taps;
         for &v in &x[..self.os] {
             self.down_pos = (self.down_pos + taps - 1) % taps;
@@ -241,7 +258,7 @@ impl Oversampler {
             self.down[self.down_pos + taps] = v;
         }
         let d = &self.down[self.down_pos..self.down_pos + taps];
-        self.h[..taps].iter().zip(d).map(|(a, b)| a * b).sum()
+        (&self.h[..taps], d)
     }
 }
 

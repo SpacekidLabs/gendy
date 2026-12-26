@@ -4,7 +4,7 @@
 
 ![GENDY's Play page: waveform, mutation field and sound knobs](docs/screenshots/gendy-play.png)
 
-![GENDY's MOD page: seven sources, fourteen targets and a dot for every connection](docs/screenshots/gendy-mod.png)
+![GENDY's MOD page: seven sources, fifteen targets and a dot for every connection](docs/screenshots/gendy-mod.png)
 
 Watch and listen: [GENDY playing a Liszt étude through eight factory sounds](https://www.youtube.com/watch?v=V3UkVUlkzYE).
 
@@ -35,7 +35,7 @@ Windows and Linux: free beta builds at [spacekidlabs.com/beta](https://spacekidl
 ## Start here
 
 1. Load GENDY on an instrument track and hold a note, or press **DRONE**.
-2. Pick a factory preset with the ◀ ▶ buttons at the top. Try **Glass garden**, **Slow weather** and **Copper wire**; numbers 06–11 use two oscillators, and 12–37 move by themselves with the MOD page.
+2. Pick a factory preset with the ◀ ▶ buttons at the top. Try **Glass garden**, **Slow weather** and **Copper wire**. The menu lists the sounds by kind; many use two oscillators, or move by themselves with the MOD page.
 3. Drag in the **Mutation field**. Right makes the timing of the points drift more, up makes their height drift more. Start near the lower left and move slowly toward the upper right.
 4. Turn **Evolution** to set how far the waveform walks each cycle. **FREEZE** holds the shape you have now.
 5. Turn up **Interact** for the second oscillator.
@@ -56,29 +56,29 @@ GENDY follows an MTS-ESP master, such as the free [MTS-ESP Mini](https://oddsoun
 - **Points** chooses 3–24 breakpoints. Changes apply at the next cycle.
 - **Roundness** moves from straight segments to smooth curves.
 - **Tone** is a two-pole low-pass filter.
-- **Attack / Release** shape each note. Release is the time to fade by 60 dB.
+- **Attack / Release** shape each note. Release is the time to fade by 60 dB. Decay and Sustain are on the Detail page.
 - **Walk** chooses where the steps come from. Random: **Uniform** spreads them evenly, **Gaussian** favours small ones, and **Cauchy** adds occasional larger moves. Chaotic: the **Logistic map** swings back and forth, so larger steps add the octave below; in the **Hénon map**, the time of each point follows its height.
 - **REFLECT / WRAP / FOLD** choose what happens when a walk steps beyond its limits: it bounces back, comes in at the other end, or folds softly and clings to the limit. Larger steps make the choice clearer.
 - **DRONE** holds the last note you played, or C3 if there was none, and keeps it while you play over it. To change its pitch, switch it off, play the note and switch it on. It follows the MTS-ESP tuning, and its pitch is saved with the session.
 - **Width** spreads MIDI voices. The dry drone stays centered.
 - **Output** sets the final level before a soft saturation stage.
 
-Eight MIDI voices plus the independent drone. GENDY responds to the mod wheel (CC1), sustain (CC64), pitch bend (per channel), all notes off (CC123) and all sound off (CC120). Transpose (±24 semitones) is in the host's parameter list.
+Sixteen MIDI voices plus the independent drone. GENDY responds to the mod wheel (CC1), sustain (CC64), pitch bend (per channel), all notes off (CC123) and all sound off (CC120). Transpose (±24 semitones) is in the host's parameter list.
 
 ### Detail
 
 - **Smoothness** lets a point keep moving the way it went. At 0% every step is new.
 - **Range** sets how far a point may go from where its starting shape put it. At 100% it may go anywhere between the full limits; lower values keep the sound near the shape.
 - **Oscillator two** has the same two macros, and its own drift, evolution, points, roundness, drive and freeze.
-- **Playing** chooses how far the mod wheel moves the mutation, how much further hard notes walk than soft ones, how much soft notes are squeezed (another tone at about the same level: waves with few turns get squarer and rougher, jagged ones smoother; frozen waves and the drone are left alone), and the bend range (0 to 24 semitones).
+- **Playing** chooses how far the mod wheel moves the mutation, how much further hard notes walk than soft ones, how much soft notes are squeezed (another tone at about the same level: waves with few turns get squarer and rougher, jagged ones smoother; frozen waves and the drone are left alone), the bend range (0 to 24 semitones), and the **Decay** and **Sustain** of the volume. Sustain starts at 100%, where a held note doesn't fall; the drone never does.
 - **Repeatability**, for both oscillators: the **Seed** of the walks, a switch that starts every note over from the shape with the same walk, and one that makes low notes change as fast as high ones.
 
 ### MOD
 
-The **MOD** page is a grid: seven sources on the left, fourteen targets across the top.
+The **MOD** page is a grid: seven sources on the left, fifteen targets across the top.
 
 - **Sources:** LFO, envelope, a slow random walk, velocity, mod wheel, key and pressure (channel and poly). Every note has its own LFO, envelope and walk.
-- **Targets:** Time, Amplitude, Points, Roundness, Evolution, Smoothness, Range, Interact, Tone, Width, Output, and the phaser's Centre and the Mix of the delay and the reverb (these three follow the newest note).
+- **Targets:** Time, Amplitude, Points, Roundness, Evolution, Smoothness, Range, Interact, Pitch (100% is an octave), Tone, Width, Output, and the phaser's Centre and the Mix of the delay and the reverb (these three follow the newest note).
 - **Click** a place to add 50%. **Drag** or scroll it for any amount; below 0 turns it round and draws a ring. **Double-click** removes it.
 - Click a source to see it and set it below the grid. The LFO and the walk can follow the song's tempo (**SYNC**) or run free in Hz.
 
@@ -90,11 +90,17 @@ The **FX** page runs the sound through five SpaceKidLabs signature effects, left
 
 ### Presets
 
-The menu at the top lists the factory sounds, then your own. It shows the preset you chose, and whether you changed it since; choosing it again brings it back. **Save as…**, **Rename…** and **Delete…** are in the menu. Your presets are small files in `~/Library/Application Support/GENDY/Presets` (on Windows `%APPDATA%\SpaceKidLabs\GENDY\Presets`), one per sound, which updates don't touch. Share them as files: **Open presets folder** shows them, and a file put there appears in the menu under its file name. A preset holds the settings, not the evolved wave.
+The menu at the top lists **Init** (a still sine to start from), the factory sounds by kind, then your own. It shows the preset you chose, and whether you changed it since; choosing it again brings it back. **Save as…**, **Rename…** and **Delete…** are in the menu. Your presets are small files in `~/Library/Application Support/GENDY/Presets` (on Windows `%APPDATA%\SpaceKidLabs\GENDY\Presets`), one per sound, which updates don't touch. Share them as files: **Open presets folder** shows them, and a file put there appears in the menu under its file name. A preset holds the settings, not the evolved wave.
 
-The die finds a new sound, and the arrow beside it returns to the ones before it, up to 100 steps. The die clears the MOD page.
+The die finds a new sound, and the arrow beside it returns to the ones before it, up to 100 steps. Right-click the die to choose what it rolls: the sound only, which clears the MOD page and the effects, or also **MOD** routes, **FX**, or both.
 
 Loading a preset or a random sound keeps your output level, transpose, drone, Mono, Glide, MTS-ESP, mod wheel, velocity and bend range settings.
+
+### Themes
+
+![The six themes, with the menu that chooses them](docs/screenshots/gendy-themes.png)
+
+Click the GENDY name to choose **Day**, **Night**, **Score**, **Machine**, **Clay** or **Lilac**. The choice is for every GENDY window. A new instance opens at the size you last gave a window.
 
 ### Mono and Glide
 
@@ -104,7 +110,13 @@ Loading a preset or a random sound keeps your output level, transpose, drone, Mo
 
 ### Interact
 
-A second GENDY oscillator modulates the first one, by **FM**, **PM** or **phase distortion**. One amount sets how deep and fast the modulation is, how much of the second oscillator you hear, and its pitch: a slightly detuned unison at first, further away past the middle (except in PM). At 0% the second oscillator doesn't run. Both follow the same note, glide and bend.
+A second GENDY oscillator meets the first one in seven ways. One amount sets how strong it is, and at 0% the second oscillator doesn't run. Both follow the same note, glide and bend.
+
+- **FM**, **PM** and **PD** (phase distortion): the second bends the first. The amount also sets how much of the second you hear and its pitch: a slightly detuned unison at first, further away past the middle (except in PM).
+- **Ring** multiplies the two waves.
+- **Sync** restarts a faster first oscillator at every cycle of the second.
+- **Cross** lets both modulate each other.
+- **Shared** lets the second push the points of the first.
 
 The second oscillator's own walk is on the **DETAIL** page.
 
@@ -149,10 +161,12 @@ The **standalone app** isn't in the release. `cargo run --release --bin gendy1 -
 - `src/advanced.rs`, `src/interact.rs`: the optional parameters
 - `src/sound.rs`: which parameters make up a sound
 - `src/presets.rs`, `src/browser.rs`: user presets and the preset menu
+- `src/theme.rs`: the six themes
+- `src/dice.rs`: what the die rolls besides the sound
 - `src/tuning.rs`: thread-exclusive MTS-ESP client wrapper
 - `crates/gendy-dsp`: dependency-free engine, tests and the demo renderer
 - `tests/mts_runtime_fixture.cpp`: isolated MTS runtime for the integration test
-- `vendor/`: the official MTS-ESP client (unmodified) and egui-baseview with a keyboard patch
+- `vendor/`: the official MTS-ESP client (unmodified) and patched copies of egui-baseview, nih_plug, nih_plug_egui and clap-wrapper (each has its notes)
 
 [What is tested, and what isn't](docs/validation.md) · [Changelog](CHANGELOG.md)
 

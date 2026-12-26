@@ -7,6 +7,8 @@
 //!
 //! Both run oversampled, 4x (Low) or 8x (High): see `Oversampler`.
 
+use std::cell::Cell;
+
 /// Thermal voltage at room temperature.
 const VT: f32 = 0.025_85;
 /// The series resistor.
@@ -69,31 +71,53 @@ const LUT_U_MAX: f64 = 40.0;
 const LUT_OUTER_H: f64 = (LUT_U_MAX - LUT_INNER_MAX) / LUT_OUTER_BINS as f64;
 const LUT_OUTER_INV_H: f32 = (LUT_OUTER_BINS as f64 / (LUT_U_MAX - LUT_INNER_MAX)) as f32;
 
+/// A bin that `build` has emptied: worked out when a voltage first lands in it. So a moving Cap
+/// only costs the few bins the sound is in, not all of them every block.
+const EMPTY: Cell<[f32; 4]> = Cell::new([f32::NAN; 4]);
+const UNSOLVED: Cell<(f64, f64)> = Cell::new((f64::NAN, 0.));
+/// Each edge is solved starting from the one before it, so in the full table the last digits
+/// depend on all of them. After this many the first one's have worn off.
+const RUN_UP: usize = 8;
+
 #[derive(Clone)]
 pub struct DiodeLut {
     /// Horner cubic coefficients `[c0, c1, c2, c3]` per bin for `u in [-4, 4]` (4 KB in L1).
-    inner: [[f32; 4]; LUT_INNER_BINS],
+    inner: [Cell<[f32; 4]>; LUT_INNER_BINS],
     /// Horner cubic coefficients for `u in [4, 40]` and `u in [-40, -4]`.
-    outer_pos: [[f32; 4]; LUT_OUTER_BINS],
-    outer_neg: [[f32; 4]; LUT_OUTER_BINS],
+    outer_pos: [Cell<[f32; 4]>; LUT_OUTER_BINS],
+    outer_neg: [Cell<[f32; 4]>; LUT_OUTER_BINS],
     inv_one_plus_a: f32,
     a_over_one_plus_a: f32,
+    /// The bins' edges solved so far (voltage and slope): from -4 up to 40, and from -4 down.
+    rising: [Cell<(f64, f64)>; LUT_INNER_BINS + LUT_OUTER_BINS + 1],
+    falling: [Cell<(f64, f64)>; LUT_OUTER_BINS + 1],
+    /// Saturation current and `1 / (n * VT)`, up and down, and the circuit's `k`.
+    up: (f64, f64),
+    down: (f64, f64),
+    k: f64,
 }
 
 impl Default for DiodeLut {
     fn default() -> Self {
         Self {
-            inner: [[0.; 4]; LUT_INNER_BINS],
-            outer_pos: [[0.; 4]; LUT_OUTER_BINS],
-            outer_neg: [[0.; 4]; LUT_OUTER_BINS],
+            inner: [EMPTY; LUT_INNER_BINS],
+            outer_pos: [EMPTY; LUT_OUTER_BINS],
+            outer_neg: [EMPTY; LUT_OUTER_BINS],
             inv_one_plus_a: 1.,
             a_over_one_plus_a: 0.,
+            rising: [UNSOLVED; LUT_INNER_BINS + LUT_OUTER_BINS + 1],
+            falling: [UNSOLVED; LUT_OUTER_BINS + 1],
+            up: (0., 1.),
+            down: (0., 1.),
+            k: 0.,
         }
     }
 }
 
 impl DiodeLut {
-    fn solve_u(u: f64, v_init: f64, is_p: f64, ip: f64, is_n: f64, inn: f64, k: f64) -> (f64, f64) {
+    /// The voltage for `u`, and its slope.
+    fn solve_u(&self, u: f64, v_init: f64) -> (f64, f64) {
+        let ((is_p, ip), (is_n, inn), k) = (self.up, self.down, self.k);
         let mut v = v_init;
         for _ in 0..32 {
             let ep = (v * ip).clamp(-80.0, 80.0).exp();
@@ -114,6 +138,17 @@ impl DiodeLut {
         let dv_du = 1.0 / (1.0 + k * dcur);
         (v, dv_du)
     }
+    /// `solve_u` from any distance: starts just beyond the solution (all of the current through
+    /// one diode), from where Newton's method walks straight to it.
+    fn solve_far(&self, u: f64) -> f64 {
+        let beyond = |u: f64, (is, i): (f64, f64)| (u / (self.k * is)).ln_1p() / i;
+        let from = if u >= 0. {
+            u.min(beyond(u, self.up))
+        } else {
+            u.max(-beyond(-u, self.down))
+        };
+        self.solve_u(u, from).0
+    }
 
     #[inline]
     fn hermite_coeffs(y0: f64, m0: f64, y1: f64, m1: f64) -> [f32; 4] {
@@ -125,63 +160,81 @@ impl DiodeLut {
         ]
     }
 
+    /// The circuit to solve. The bins follow as they are needed.
     pub fn build(&mut self, up: Kind, down: Kind, cap: f32, dt: f32) {
-        let (is_p, n_p) = up.model();
-        let (is_n, n_n) = down.model();
-        let (is_p, n_p) = (is_p as f64, n_p as f64);
-        let (is_n, n_n) = (is_n as f64, n_n as f64);
-        let vt = VT as f64;
-        let ip = 1.0 / (n_p * vt);
-        let inn = 1.0 / (n_n * vt);
+        let part = |kind: Kind| {
+            let (is, n) = kind.model();
+            (is as f64, 1.0 / (n as f64 * VT as f64))
+        };
+        (self.up, self.down) = (part(up), part(down));
         let c = cap as f64;
         let dtf = dt as f64;
         let a = dtf / (R as f64 * c);
-        let b = dtf / c;
         let one_plus_a = 1.0 + a;
-        let k = b / one_plus_a;
+        self.k = dtf / c / one_plus_a;
         self.inv_one_plus_a = (1.0 / one_plus_a) as f32;
         self.a_over_one_plus_a = (a / one_plus_a) as f32;
-
-        // Inner zone [-4, 4]
-        let (mut prev_v, mut prev_d) = Self::solve_u(-LUT_INNER_MAX, -1.5, is_p, ip, is_n, inn, k);
-        let left_v = prev_v;
-        let left_d = prev_d;
-        for idx in 0..LUT_INNER_BINS {
-            let u = -LUT_INNER_MAX + (idx + 1) as f64 * LUT_INNER_H;
-            let (vn, dv_du) = Self::solve_u(u, prev_v, is_p, ip, is_n, inn, k);
-            self.inner[idx] =
-                Self::hermite_coeffs(prev_v, prev_d * LUT_INNER_H, vn, dv_du * LUT_INNER_H);
-            prev_v = vn;
-            prev_d = dv_du;
-        }
-        // Positive outer zone [4, 40]
-        let (mut vp, mut dp) = (prev_v, prev_d);
-        for idx in 0..LUT_OUTER_BINS {
-            let u = LUT_INNER_MAX + (idx + 1) as f64 * LUT_OUTER_H;
-            let (vn, dv_du) = Self::solve_u(u, vp, is_p, ip, is_n, inn, k);
-            self.outer_pos[idx] =
-                Self::hermite_coeffs(vp, dp * LUT_OUTER_H, vn, dv_du * LUT_OUTER_H);
-            vp = vn;
-            dp = dv_du;
-        }
-        // Negative outer zone [-4, -40] indexed by (-u - 4)
-        let (mut vn_cur, mut dn_cur) = (left_v, left_d);
-        for idx in 0..LUT_OUTER_BINS {
-            let u = -(LUT_INNER_MAX + (idx + 1) as f64 * LUT_OUTER_H);
-            let (vn, dv_du) = Self::solve_u(u, vn_cur, is_p, ip, is_n, inn, k);
-            self.outer_neg[idx] =
-                Self::hermite_coeffs(vn_cur, -dn_cur * LUT_OUTER_H, vn, -dv_du * LUT_OUTER_H);
-            vn_cur = vn;
-            dn_cur = dv_du;
-        }
+        self.inner = [EMPTY; LUT_INNER_BINS];
+        self.outer_pos = [EMPTY; LUT_OUTER_BINS];
+        self.outer_neg = [EMPTY; LUT_OUTER_BINS];
+        self.rising = [UNSOLVED; LUT_INNER_BINS + LUT_OUTER_BINS + 1];
+        self.falling = [UNSOLVED; LUT_OUTER_BINS + 1];
     }
 
+    /// Edge `n` of `rising`, or of `falling`.
+    fn edge(&self, n: usize, falling: bool) -> (f64, f64) {
+        let edges: &[Cell<(f64, f64)>] = if falling { &self.falling } else { &self.rising };
+        let at = |n: usize| {
+            if falling {
+                -(LUT_INNER_MAX + n as f64 * LUT_OUTER_H)
+            } else if n <= LUT_INNER_BINS {
+                -LUT_INNER_MAX + n as f64 * LUT_INNER_H
+            } else {
+                LUT_INNER_MAX + (n - LUT_INNER_BINS) as f64 * LUT_OUTER_H
+            }
+        };
+        // Back to one that is solved, or far enough for the run-up.
+        let first = n.saturating_sub(RUN_UP);
+        let known = (first..=n).rev().find(|i| !edges[*i].get().0.is_nan());
+        let (mut i, mut now) = match known {
+            Some(i) => (i, edges[i].get()),
+            None if first == 0 => (0, self.solve_u(-LUT_INNER_MAX, -1.5)),
+            None => (first, (self.solve_far(at(first)), 0.)),
+        };
+        while i < n {
+            i += 1;
+            now = self.solve_u(at(i), now.0);
+        }
+        edges[n].set(now);
+        now
+    }
+
+    /// Works out a bin: between edges `n` and `n + 1`, `h` apart.
+    #[cold]
+    #[inline(never)]
+    fn fill(&self, bin: &Cell<[f32; 4]>, n: usize, falling: bool, h: f64) -> [f32; 4] {
+        let ((v0, d0), (v1, d1)) = (self.edge(n, falling), self.edge(n + 1, falling));
+        let h = if falling { -h } else { h };
+        bin.set(Self::hermite_coeffs(v0, d0 * h, v1, d1 * h));
+        bin.get()
+    }
+
+    /// `pos` in bins; `edge` is where the first one starts and `h` how wide they are.
     #[inline(always)]
-    fn eval<const N: usize>(tbl: &[[f32; 4]; N], pos: f32) -> f32 {
+    fn eval<const N: usize>(
+        &self,
+        tbl: &[Cell<[f32; 4]>; N],
+        pos: f32,
+        (edge, falling): (usize, bool),
+        h: f64,
+    ) -> f32 {
         let idx = (pos as usize).min(N - 1);
+        let mut c = tbl[idx].get();
+        if c[0].is_nan() {
+            c = self.fill(&tbl[idx], edge + idx, falling, h);
+        }
+        let [c0, c1, c2, c3] = c;
         let f = pos - idx as f32;
-        // SAFETY: idx < N.
-        let [c0, c1, c2, c3] = unsafe { *tbl.get_unchecked(idx) };
         c0 + f * (c1 + f * (c2 + f * c3))
     }
 
@@ -191,18 +244,48 @@ impl DiodeLut {
         let au = u.abs();
         if au < LUT_INNER_MAX as f32 {
             let pos = (u + LUT_INNER_MAX as f32) * LUT_INNER_INV_H;
-            return Some(Self::eval(&self.inner, pos));
+            return Some(self.eval(&self.inner, pos, (0, false), LUT_INNER_H));
         }
         if au < LUT_U_MAX as f32 {
             let pos = (au - LUT_INNER_MAX as f32) * LUT_OUTER_INV_H;
-            let tbl = if u >= 0. {
-                &self.outer_pos
+            return Some(if u >= 0. {
+                self.eval(&self.outer_pos, pos, (LUT_INNER_BINS, false), LUT_OUTER_H)
             } else {
-                &self.outer_neg
-            };
-            return Some(Self::eval(tbl, pos));
+                self.eval(&self.outer_neg, pos, (0, true), LUT_OUTER_H)
+            });
         }
         None
+    }
+
+    /// Every bin, each worked out without the help of the others (to check them).
+    #[doc(hidden)]
+    pub fn all(&self) -> Vec<[f32; 4]> {
+        let mut all = vec![];
+        let forget = || {
+            let edges = self.rising.iter().chain(&self.falling);
+            edges.for_each(|e| e.set((f64::NAN, 0.)));
+        };
+        for i in 0..LUT_INNER_BINS {
+            forget();
+            self.eval(&self.inner, i as f32, (0, false), LUT_INNER_H);
+            all.push(self.inner[i].get());
+        }
+        for i in 0..LUT_OUTER_BINS {
+            forget();
+            self.eval(
+                &self.outer_pos,
+                i as f32,
+                (LUT_INNER_BINS, false),
+                LUT_OUTER_H,
+            );
+            all.push(self.outer_pos[i].get());
+        }
+        for i in 0..LUT_OUTER_BINS {
+            forget();
+            self.eval(&self.outer_neg, i as f32, (0, true), LUT_OUTER_H);
+            all.push(self.outer_neg[i].get());
+        }
+        all
     }
 }
 

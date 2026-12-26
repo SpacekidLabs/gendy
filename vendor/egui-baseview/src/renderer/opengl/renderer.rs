@@ -3,6 +3,7 @@ use egui::FullOutput;
 use egui_glow::Painter;
 use std::sync::Arc;
 
+use super::triangles::Triangles;
 use super::OpenGlError;
 
 #[derive(Debug, Clone)]
@@ -35,6 +36,7 @@ impl Default for GraphicsConfig {
 pub struct Renderer {
     glow_context: Arc<egui_glow::glow::Context>,
     painter: Painter,
+    triangles: Triangles,
 }
 
 impl Renderer {
@@ -64,6 +66,7 @@ impl Renderer {
         Ok(Self {
             glow_context,
             painter,
+            triangles: Triangles::default(),
         })
     }
 
@@ -104,13 +107,16 @@ impl Renderer {
 
         for (id, image_delta) in &textures_delta.set {
             self.painter.set_texture(*id, image_delta);
+            if image_delta.is_whole() {
+                self.triangles.forget();
+            }
         }
 
-        let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+        let clipped_primitives = self.triangles.of(egui_ctx, shapes, pixels_per_point);
         let dimensions: [u32; 2] = [canvas_width, canvas_height];
 
         self.painter
-            .paint_primitives(dimensions, pixels_per_point, &clipped_primitives);
+            .paint_primitives(dimensions, pixels_per_point, clipped_primitives);
 
         for id in textures_delta.free.drain(..) {
             self.painter.free_texture(id);

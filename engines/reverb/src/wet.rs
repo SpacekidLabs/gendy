@@ -217,12 +217,11 @@ impl WetDiode {
         let knee = 0.5 * (d.up.knee() + d.down.knee());
         let back = 1. / (d.drive * 0.5).min(knee / 0.1).max(1e-3);
         let h_back = 1. / d.h_drive.max(1e-3).sqrt();
-        let mut y = [0.; 2];
+        let mut hot = [[0.; MAX_OS]; 2];
         for (i, ch) in self.ch.iter_mut().enumerate() {
             let into = if d.polish { ch.split.run(x[i]) } else { x[i] };
             let hi = ch.os.up(into);
-            let mut out = [0.; MAX_OS];
-            for (o, &s) in out.iter_mut().zip(hi.iter()).take(os) {
+            for (o, &s) in hot[i].iter_mut().zip(hi.iter()).take(os) {
                 let dd = if d.blend < 1. {
                     ch.clip.process(s * d.drive * 0.5, &up, &down, dt) * back
                 } else {
@@ -235,7 +234,12 @@ impl WetDiode {
                 };
                 *o = dd * (1. - d.blend) + h * d.blend;
             }
-            let w = ch.os.down(&out);
+        }
+        let [a, b] = &mut self.ch;
+        let low = Oversampler::down2([&mut a.os, &mut b.os], &hot);
+        let mut y = [0.; 2];
+        for (i, ch) in self.ch.iter_mut().enumerate() {
+            let w = low[i];
             let b = w - ch.dc_x + self.dc_r * ch.dc_y;
             ch.dc_x = w;
             ch.dc_y = if b.abs() < 1e-20 { 0. } else { b };

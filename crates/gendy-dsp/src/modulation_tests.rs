@@ -10,6 +10,7 @@ const ALL: [Target; TARGETS] = [
     Target::Smoothness,
     Target::Range,
     Target::Interact,
+    Target::Pitch,
     Target::Tone,
     Target::Width,
     Target::Output,
@@ -276,6 +277,7 @@ fn output_never_goes_over_the_knobs_end_and_its_bottom_is_silence() {
         mods.now[Source::Wheel as usize] = 1.;
         mods.apply(
             &route(Source::Wheel, Target::Output, amount),
+            &route(Source::Wheel, Target::Output, amount).moved(),
             &mut s.clone(),
         )
     };
@@ -472,4 +474,88 @@ fn the_sources_go_on_after_the_last_note() {
         most.max(e.shared(&m, Target::Reverb))
     });
     assert!(most > 0.9);
+}
+/// Cycles of a still sine in a second.
+fn cycles(m: &Modulation, drone: bool, velocity: f32) -> f32 {
+    let s = Settings {
+        freeze: true,
+        curve: 1.,
+        attack: 0.002,
+        points: 24,
+        ..Settings::default()
+    };
+    let mut e = Engine::new(SR);
+    if drone {
+        e.drone(true, 60);
+    } else {
+        e.note_on(0, 60, velocity);
+    }
+    let x = render(&mut e, &s, m, 52800);
+    x[4800..]
+        .windows(2)
+        .filter(|w| w[0][0] < 0. && w[1][0] >= 0.)
+        .count() as f32
+}
+#[test]
+fn pitch_moves_an_octave_at_100_percent() {
+    let plain = cycles(&Modulation::default(), false, 1.);
+    assert!((plain - 261.6).abs() < 2., "{plain}");
+    for (amount, velocity, ratio) in [
+        (1., 1., 2.),
+        (-1., 1., 0.5),
+        (0.5, 1., std::f32::consts::SQRT_2),
+        (1., 0.5, std::f32::consts::SQRT_2),
+    ] {
+        let m = route(Source::Velocity, Target::Pitch, amount);
+        let moved = cycles(&m, false, velocity);
+        assert!(
+            (moved / plain / ratio - 1.).abs() < 0.01,
+            "{amount}: {moved}"
+        );
+    }
+    // The drone's envelope is all the way up when it holds.
+    let mut m = route(Source::Envelope, Target::Pitch, 1.);
+    m.envelope.sustain = 1.;
+    let drone = cycles(&m, true, 1.);
+    assert!((drone / plain - 2.).abs() < 0.03, "{drone}");
+}
+#[test]
+fn every_source_on_pitch_at_the_top_of_the_keyboard_stays_finite() {
+    for sr in [22050., 48000., 96000.] {
+        let mut m = Modulation::default();
+        for row in &mut m.routes {
+            row[Target::Pitch as usize] = 1.;
+        }
+        let mut e = Engine::new(sr);
+        for n in 0..VOICES as u8 {
+            e.note_on(0, 127 - n, 1.);
+        }
+        e.cc(0, 1, 1.);
+        e.pressure(0, None, 1.);
+        let s = factory_preset(6);
+        let x = render(&mut e, &s, &m, 24000);
+        assert!(x.iter().flatten().all(|x| x.is_finite() && x.abs() <= 1.));
+    }
+}
+#[test]
+fn a_slow_pitch_lfo_makes_no_clicks() {
+    let s = Settings {
+        freeze: true,
+        curve: 1.,
+        points: 24,
+        ..Settings::default()
+    };
+    let biggest = |m: &Modulation| {
+        let mut e = Engine::new(SR);
+        e.note_on(0, 60, 1.);
+        let x = render(&mut e, &s, m, 48000);
+        let steps = x[9600..].windows(2).map(|w| (w[1][0] - w[0][0]).abs());
+        steps.fold(0., f32::max)
+    };
+    let still = biggest(&Modulation::default());
+    let mut m = route(Source::Lfo, Target::Pitch, 0.5);
+    m.lfo.pace = Pace::Hz(5.);
+    let moving = biggest(&m);
+    // As steep as half an octave higher, and no steeper.
+    assert!(moving < still * 1.5, "{still} {moving}");
 }

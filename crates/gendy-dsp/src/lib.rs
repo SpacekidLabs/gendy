@@ -4,21 +4,24 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 pub mod analysis;
 mod bandlimit;
 mod chaos;
+mod four;
 mod interact;
 mod modulation;
 mod presets;
 mod random;
+mod render;
 use bandlimit::{Corners, Decimator, BLOCK, OVERSAMPLING};
 use chaos::Chaos;
+use four::Four;
 pub use interact::{InteractSettings, Interaction, SecondOscillator};
 use interact::{Link, SecondVoice};
-use modulation::Mods;
 pub use modulation::{
     lfo_wave, Clock, Envelope, Lfo, Modulation, Pace, SlowWalk, Source, SourcePicture, Target,
     SOURCES, TARGETS,
 };
+use modulation::{Mods, Moved};
 pub use presets::{factory_preset, FACTORY_NAMES};
-pub use random::random_sound;
+pub use random::{random_sound, Dice};
 #[cfg(test)]
 mod alias_tests;
 #[cfg(test)]
@@ -45,7 +48,7 @@ pub use shape::Shape;
 use walk::Track;
 pub use walk::{preview, Walk};
 pub const MAX_POINTS: usize = 24;
-pub const VOICES: usize = 8;
+pub const VOICES: usize = 16;
 pub fn equal_tempered(note: u8) -> f32 {
     440. * 2f32.powf((note as f32 - 69.) / 12.)
 }
@@ -113,6 +116,10 @@ pub struct Settings {
     pub tone: f32,
     pub width: f32,
     pub attack: f32,
+    /// Seconds in which a held note falls by 60 dB, down to `sustain` (0..=1). At a sustain of 1
+    /// it doesn't fall, and Decay does nothing. The drone keeps its level.
+    pub decay: f32,
+    pub sustain: f32,
     pub release: f32,
     pub gain: f32,
     pub transpose: f32,
@@ -136,6 +143,17 @@ pub struct Settings {
     /// The walk moves as fast on low notes as on high ones.
     pub even: bool,
 }
+impl Settings {
+    /// The oscillators do the same with both: only Tone, Width or Output differ.
+    fn plays_like(&self, other: &Self) -> bool {
+        let moving = |s: &Self| {
+            let wave = [s.amplitude, s.time, s.rate, s.curve];
+            let hand = [s.wheel_mutation, s.velocity_mutation, s.velocity_squeeze];
+            (s.interact, s.walk, wave, hand)
+        };
+        moving(self) == moving(other)
+    }
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -149,6 +167,8 @@ impl Default for Settings {
             tone: 6500.,
             width: 0.7,
             attack: 0.025,
+            decay: 0.6,
+            sustain: 1.,
             release: 0.8,
             gain: 0.5,
             transpose: 0.,
@@ -285,11 +305,16 @@ pub struct Oscillator {
     glue: bool,
     /// A shape to start over from at the next cycle, and the seed of a random one.
     pending: Option<(Shape, u64)>,
+    /// Shared points: what another oscillator adds to each height, and each duration's factor.
+    push: Option<[[f32; MAX_POINTS]; 2]>,
+    /// The shape still has a push in it that has ended.
+    pushed: bool,
 }
 /// One oversampled step. `audio` has band-limited corners; `centered` is the modulator.
 pub(crate) struct OscSample {
     pub audio: f32,
     pub centered: f32,
+    pub mean: f32,
 }
 /// How far another oscillator moves the read position away from the carrier phase.
 #[derive(Clone, Copy, Default)]
@@ -335,6 +360,8 @@ impl Oscillator {
             jump: 0.,
             glue: false,
             pending: None,
+            push: None,
+            pushed: false,
         };
         result.initialize(12, Shape::Sine, 1);
         result
@@ -361,17 +388,44 @@ impl Oscillator {
         self.lengths.start(&self.durations);
         self.normalize();
     }
+    /// Read from `phase` at once, and from nowhere else.
+    fn go_to(&mut self, phase: f32) {
+        self.phase = phase;
+        self.displacement = 0.;
+        self.segments =
+            [&self.old_edges, &self.edges].map(|edges| Self::locate(edges, self.count, phase, 0));
+    }
+    /// The next cycle is without another oscillator's push again.
+    fn let_go(&mut self) {
+        self.pushed |= self.push.take().is_some();
+    }
+    /// The height of every point as it is heard, with another oscillator's push.
+    pub fn heights(&self) -> &[f32; MAX_POINTS] {
+        self.amp_ext.first_chunk().unwrap()
+    }
     fn normalize(&mut self) {
         let n = self.count;
-        let total: f32 = self.durations[..n].iter().sum();
+        let mut durations = self.durations;
+        if let Some([_, times]) = &self.push {
+            for (duration, times) in durations[..n].iter_mut().zip(times) {
+                *duration *= times;
+            }
+        }
+        let total: f32 = durations[..n].iter().sum();
         let inv_total = 1. / total;
         self.edges[0] = 0.;
+        #[allow(clippy::needless_range_loop)]
         for i in 0..n {
-            self.edges[i + 1] = self.edges[i] + self.durations[i] * inv_total;
+            self.edges[i + 1] = self.edges[i] + durations[i] * inv_total;
         }
         self.edges[n] = 1.;
         self.amp_ext[..n].copy_from_slice(&self.amplitudes[..n]);
-        self.amp_ext[n] = self.amplitudes[0];
+        if let Some([heights, _]) = &self.push {
+            for (height, push) in self.amp_ext[..n].iter_mut().zip(heights) {
+                *height = reflect(*height + push, -1., 1.);
+            }
+        }
+        self.amp_ext[n] = self.amp_ext[0];
         let mut mean = 0f32;
         for i in 0..n {
             let w = self.edges[i + 1] - self.edges[i];
@@ -434,6 +488,8 @@ impl Oscillator {
         self.rng = Rng(seed.max(1));
         self.chaos.iter_mut().for_each(Chaos::restart);
         self.phase = 0.;
+        self.push = None;
+        self.pushed = false;
         self.initialize(count, shape, seed);
         self.segments = [0; 2];
     }
@@ -461,6 +517,10 @@ impl Oscillator {
             return;
         }
         if settings.freeze {
+            if self.push.is_some() || self.pushed {
+                self.normalize();
+                self.pushed = false;
+            }
             return;
         }
         if self.seed_setting != settings.seed {
@@ -809,6 +869,7 @@ impl Oscillator {
             return OscSample {
                 audio: self.corners.output(value),
                 centered,
+                mean,
             };
         }
         self.tick_wrap_plain(frequency, sr, settings, before, dt, ahead, curve)
@@ -861,9 +922,11 @@ impl Oscillator {
         OscSample {
             audio: self.corners.output(value),
             centered,
+            mean,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Render `out.len()` oversampled ticks at constant `frequency` (undisplaced), keeping
     /// current segment parameters and `corners` in registers and vectorizing 4-tick runs.
     #[inline]
@@ -875,6 +938,8 @@ impl Oscillator {
         settings: &Settings,
         out_audio: &mut [f32],
         mut out_centered: Option<&mut [f32]>,
+        mut out_mean: Option<&mut [f32]>,
+        groups: Groups,
     ) {
         let len = out_audio.len();
         if self.displacement != 0. || self.glue || self.jump != 0. {
@@ -883,6 +948,9 @@ impl Oscillator {
                 out_audio[k] = s.audio;
                 if let Some(ref mut c) = out_centered {
                     c[k] = s.centered;
+                }
+                if let Some(ref mut means) = out_mean {
+                    means[k] = s.mean;
                 }
             }
             return;
@@ -920,27 +988,31 @@ impl Oscillator {
 
         let mut k = 0;
         while k < len {
-            if phase + dt4 < limit && k + 4 <= len {
+            if phase + dt4 < limit && k + 4 <= len && groups.start(k) {
                 let p0 = phase + dt;
                 let p1 = p0 + dt;
                 let p2 = p1 + dt;
                 let p3 = p2 + dt;
                 let ps = [p0, p1, p2, p3];
-                let mut vals = [0f32; 4];
-                for j in 0..4 {
-                    let p = ps[j];
-                    let t0 = (p - oe0) * oiw0;
-                    let t0 = t0 * (c1m + t0 * (c3 + c2 * t0));
-                    let a = oa0 + od0 * t0;
-                    let t1 = (p - e1) * iw1;
-                    let t1 = t1 * (c1m + t1 * (c3 + c2 * t1));
-                    let b = a1 + d1 * t1;
-                    vals[j] = a + (b - a) * p;
-                }
+                let p = Four::new(ps);
+                let bend = |t: Four| {
+                    let t2 = Four::all(c3) + Four::all(c2) * t;
+                    t * (Four::all(c1m) + t * t2)
+                };
+                let t0 = bend((p - Four::all(oe0)) * Four::all(oiw0));
+                let a = Four::all(oa0) + Four::all(od0) * t0;
+                let t1 = bend((p - Four::all(e1)) * Four::all(iw1));
+                let b = Four::all(a1) + Four::all(d1) * t1;
+                let vals = (a + (b - a) * p).array();
                 if let Some(ref mut cbuf) = out_centered {
                     for j in 0..4 {
                         let m = old_mean + mean_diff * ps[j];
                         cbuf[k + j] = ((vals[j] - m) * 0.5).clamp(-1., 1.);
+                    }
+                }
+                if let Some(ref mut means) = out_mean {
+                    for j in 0..4 {
+                        means[k + j] = old_mean + mean_diff * ps[j];
                     }
                 }
                 out_audio[k] = c1;
@@ -969,6 +1041,9 @@ impl Oscillator {
                     let m = old_mean + mean_diff * ahead;
                     cbuf[k] = ((val - m) * 0.5).clamp(-1., 1.);
                 }
+                if let Some(ref mut means) = out_mean {
+                    means[k] = old_mean + mean_diff * ahead;
+                }
                 out_audio[k] = c1;
                 c0 = c1;
                 c1 = c2_reg;
@@ -988,6 +1063,9 @@ impl Oscillator {
             out_audio[k] = samp.audio;
             if let Some(ref mut cbuf) = out_centered {
                 cbuf[k] = samp.centered;
+            }
+            if let Some(ref mut means) = out_mean {
+                means[k] = samp.mean;
             }
             phase = self.phase;
             s0 = self.segments[0];
@@ -1201,7 +1279,44 @@ impl Oscillator {
         OscSample {
             audio: self.corners.output(value),
             centered,
+            mean,
         }
+    }
+    /// The wave at any phase, without its mean, as it is right now.
+    fn peek(&self, phase: f32, curve: f32) -> f32 {
+        let n = self.count;
+        let i = Self::locate(&self.edges, n, phase, 0);
+        Self::read_fast(
+            &self.amp_ext,
+            &self.amp_diff,
+            &self.edges,
+            &self.inv_widths,
+            i,
+            phase,
+            curve,
+        ) - self.mean
+    }
+    /// Hard sync: the cycle starts over `ago` steps (0..=1) before now. The jump is band-limited.
+    fn sync(&mut self, ago: f32, dt: f32, curve: f32) {
+        let now = self.phase;
+        let then = (now - ago * dt).max(0.);
+        let eps = 0.02 * dt.max(1e-6);
+        let mut at = |phase: f32| {
+            let (a, b) = self.shapes(phase, curve);
+            a + (b - a) * phase
+        };
+        let shown = at(now);
+        let left = at(then);
+        let slope_left = (left - at((then - eps).max(0.))) / 0.02;
+        let begun = at(0.);
+        let slope_begun = (at(eps) - begun) / 0.02;
+        let phase = ago * dt;
+        let value = at(phase);
+        self.corners.0[2] += value - shown;
+        self.corners.add_jump(begun - left, ago);
+        self.corners.add(slope_begun - slope_left, ago);
+        self.phase = phase;
+        self.last = value;
     }
     pub fn sample(&mut self, frequency: f32, sample_rate: f32, settings: &Settings) -> f32 {
         self.tick_plain(frequency, 1. / sample_rate, sample_rate, settings)
@@ -1234,6 +1349,10 @@ struct Voice {
     channel: u8,
     velocity: f32,
     envelope: f32,
+    /// The attack got to the top: from there a held note falls to Sustain.
+    decaying: bool,
+    /// Sustain, and how far the envelope still is above it. NaN: not known yet.
+    above: (f32, f32),
     held: bool,
     sustained: bool,
     active: bool,
@@ -1256,6 +1375,35 @@ struct Voice {
     low: [f32; 2],
     gains: [f32; 2],
 }
+/// Where `render_const_freq` may take four steps at once. Right before a breakpoint this can
+/// decide whether the breakpoint falls into one step or the next.
+#[derive(Clone, Copy)]
+pub(crate) enum Groups {
+    Any,
+    /// Only the four of one output sample, as if they were rendered one sample at a time. The
+    /// block starts this many steps into the voice's own.
+    Whole(usize),
+}
+impl Groups {
+    #[inline(always)]
+    fn start(self, k: usize) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Whole(from) => (from + k).is_multiple_of(OVERSAMPLING),
+        }
+    }
+    fn from(self, k: usize) -> Self {
+        match self {
+            Self::Any => Self::Any,
+            Self::Whole(from) => Self::Whole(from + k),
+        }
+    }
+}
+/// The softest notes keep about a third of the heights.
+#[inline(always)]
+fn ceiling(velocity: f32, s: &Settings) -> f32 {
+    1. - 0.7 * s.velocity_squeeze * (1. - velocity.min(1.))
+}
 impl Voice {
     fn new(seed: u64) -> Self {
         Self {
@@ -1272,6 +1420,8 @@ impl Voice {
             channel: 0,
             velocity: 0.,
             envelope: 0.,
+            decaying: false,
+            above: (f32::NAN, 0.),
             held: false,
             sustained: false,
             active: false,
@@ -1297,6 +1447,7 @@ impl Voice {
         self.restart = self.active && !legato;
         self.new_onset = !legato;
         if !legato {
+            self.decaying = false;
             self.mods.start(!self.active);
             self.pressure = 0.;
         }
@@ -1368,6 +1519,30 @@ impl Voice {
         }
         self.pan_gains
     }
+    /// One sample of a held note's envelope. Below Sustain it climbs as fast as in the attack:
+    /// when a pedal catches a note, or when you turn Sustain up.
+    #[inline]
+    fn hold(&mut self, attack_step: f32, sustain: f32, decay_mul: f32) {
+        if !self.decaying {
+            self.envelope = (self.envelope + attack_step).min(1.);
+            self.decaying = self.envelope == 1.;
+            self.above.0 = f32::NAN;
+        } else if self.envelope < sustain {
+            self.envelope = (self.envelope + attack_step).min(sustain);
+        } else if self.envelope > sustain {
+            // What is left to fall is kept apart: near the end its steps are too small to
+            // take from the envelope itself, which would hang above Sustain.
+            if self.above.0 != sustain {
+                self.above = (sustain, self.envelope - sustain);
+            }
+            self.above.1 *= decay_mul;
+            self.envelope = if self.above.1 < 0.00001 {
+                sustain
+            } else {
+                sustain + self.above.1
+            };
+        }
+    }
     fn advance_level(&mut self, sr: f32, attack: f32) {
         if self.level == self.velocity {
             return;
@@ -1423,18 +1598,58 @@ impl Voice {
         second_base: Option<&Settings>,
         pitch: f32,
         wheel: f32,
-        release_mul: f32,
+        falls: Falls,
         link: Option<&Link>,
     ) -> [f32; OVERSAMPLING] {
-        let mut out = [0.; OVERSAMPLING];
+        if !self.step(sr, s, falls, link.is_some()) {
+            return [0.; OVERSAMPLING];
+        }
+        let hz = self.frequency * pitch;
+        self.oscillator.ceiling = ceiling(self.velocity, s);
+        let mutates = wheel > 0. || s.velocity_mutation > 0.;
+        let mut first_buf;
+        let first: &Settings = if mutates {
+            first_buf = *s;
+            self.mutate(&mut first_buf, wheel);
+            &first_buf
+        } else {
+            s
+        };
+        let out = if let Some(link) = link {
+            let mut second_buf;
+            let second: &Settings = if mutates {
+                second_buf = *second_base.unwrap();
+                self.mutate(&mut second_buf, wheel);
+                &second_buf
+            } else {
+                second_base.unwrap()
+            };
+            self.second
+                .sample(&mut self.oscillator, hz, sr, first, second, link)
+        } else {
+            self.second.clear(&mut self.oscillator);
+            let osr = sr * OVERSAMPLING as f32;
+            let mut out = [0.; OVERSAMPLING];
+            let ceiling = self.oscillator.ceiling;
+            self.oscillator
+                .render_plain(hz, osr, |_| (first, ceiling), &mut out);
+            out
+        };
+        let gain = self.envelope * self.level * self.fade;
+        out.map(|x| x * gain)
+    }
+    /// The start of one output sample: restart, level, envelope and glide. False once the voice
+    /// has ended.
+    #[inline]
+    fn step(&mut self, sr: f32, s: &Settings, falls: Falls, linked: bool) -> bool {
         if !self.active {
-            return out;
+            return false;
         }
         if self.fading {
             self.fade -= 1. / (DECLICK * sr);
             if self.fade <= 0. {
                 self.active = false;
-                return out;
+                return false;
             }
         }
         self.advance_level(sr, s.attack);
@@ -1443,9 +1658,9 @@ impl Voice {
                 .restart(s.seed, self.note, s.points, s.shape, self.restart);
             self.oscillator.seed_setting = s.seed;
         }
-        if link.is_some() {
+        if linked {
             if self.new_onset && !self.restart {
-                self.second.clear();
+                self.second.clear(&mut self.oscillator);
             }
             let second = &s.interact.second;
             if self.new_onset && s.retrigger {
@@ -1463,54 +1678,154 @@ impl Voice {
         self.restart = false;
         self.new_onset = false;
         if self.held || self.sustained {
-            self.envelope = (self.envelope + 1. / (s.attack.max(0.002) * sr)).min(1.);
+            self.hold(1. / (s.attack.max(0.002) * sr), s.sustain, falls.decay);
         } else {
-            self.envelope *= release_mul;
+            self.envelope *= falls.release;
+            self.above.0 = f32::NAN;
             if self.envelope < 0.00001 {
                 self.envelope = 0.;
                 self.active = false;
-                return out;
+                return false;
             }
         }
         self.advance_pitch();
-        let hz = self.frequency * pitch;
-        // The softest notes keep about a third of the heights.
-        self.oscillator.ceiling = 1. - 0.7 * s.velocity_squeeze * (1. - self.velocity.min(1.));
-        let mutates = wheel > 0. || s.velocity_mutation > 0.;
-        let mut first_buf;
-        let first: &Settings = if mutates {
-            first_buf = *s;
-            self.mutate(&mut first_buf, wheel);
-            &first_buf
-        } else {
-            s
-        };
-        if let Some(link) = link {
-            let mut second_buf;
-            let second: &Settings = if mutates {
-                second_buf = *second_base.unwrap();
-                self.mutate(&mut second_buf, wheel);
-                &second_buf
-            } else {
-                second_base.unwrap()
-            };
-            out = self
-                .second
-                .sample(&mut self.oscillator, hz, sr, first, second, link);
-        } else {
-            self.second.clear();
-            let osr = sr * OVERSAMPLING as f32;
-            let inv_osr = 1. / osr;
-            for x in &mut out {
-                *x = self.oscillator.tick_plain(hz, inv_osr, osr, first).audio;
-            }
+        true
+    }
+    /// Both oscillators for a whole block. In most modes they are left for `play_waiting`.
+    #[allow(clippy::too_many_arguments)]
+    fn play_two(
+        &mut self,
+        sr: f32,
+        hz: f32,
+        first: &Settings,
+        second: &Settings,
+        link: &Link,
+        groups: Groups,
+        take: &mut Take,
+    ) {
+        let oscillator = &mut self.oscillator;
+        if self.second.can_wait(oscillator, link) {
+            take.waiting = Some(([*first, *second], hz, *link));
+            return;
         }
-        let gain = self.envelope * self.level * self.fade;
-        out.map(|x| x * gain)
+        let audio = &mut take.audio[..take.frames * OVERSAMPLING];
+        self.second
+            .render(oscillator, hz, sr, first, second, link, audio, groups);
+    }
+    /// The oscillators of `render_moving` where the pitch stands still, and with two of them
+    /// everything that they play by.
+    #[allow(clippy::too_many_arguments)]
+    fn play_moving(
+        &mut self,
+        sr: f32,
+        settings: &[Settings],
+        seconds: &[Settings],
+        link: &Option<Link>,
+        hz: f32,
+        wheel: f32,
+        take: &mut Take,
+    ) {
+        let audio = &mut take.audio[..take.frames * OVERSAMPLING];
+        if let Some(link) = link {
+            let [mut first, mut second] = [settings[0], seconds[0]];
+            self.oscillator.ceiling = ceiling(self.velocity, &first);
+            if wheel > 0. || first.velocity_mutation > 0. {
+                self.mutate(&mut first, wheel);
+                self.mutate(&mut second, wheel);
+            }
+            self.play_two(sr, hz, &first, &second, link, Groups::Whole(0), take);
+            return;
+        }
+        self.second.clear(&mut self.oscillator);
+        let osr = sr * OVERSAMPLING as f32;
+        let velocity = self.velocity;
+        if wheel > 0. || settings.iter().any(|s| s.velocity_mutation > 0.) {
+            let mut mutated = [Settings::default(); BLOCK];
+            for (mutated, s) in mutated.iter_mut().zip(settings) {
+                *mutated = *s;
+                if wheel > 0. || s.velocity_mutation > 0. {
+                    self.mutate(mutated, wheel);
+                }
+            }
+            let at = |f: usize| (&mutated[f], ceiling(velocity, &settings[f]));
+            self.oscillator.render_plain(hz, osr, at, audio);
+        } else {
+            let at = |f: usize| (&settings[f], ceiling(velocity, &settings[f]));
+            self.oscillator.render_plain(hz, osr, at, audio);
+        }
+    }
+    /// `sample` for a block in which knobs move: frame by frame of its own `settings`. Returns in
+    /// how many frames the voice was there.
+    #[allow(clippy::too_many_arguments)]
+    fn render_moving(
+        &mut self,
+        sr: f32,
+        settings: &[Settings],
+        seconds: &[Settings],
+        links: &[Option<Link>],
+        as_one: bool,
+        pitch: f32,
+        wheel: f32,
+        falls: Falls,
+        slide: f32,
+        is_drone: bool,
+        take: &mut Take,
+    ) -> usize {
+        take.waiting = None;
+        let place = |v: &mut Self, width: f32| {
+            if is_drone {
+                return [0.707; 2];
+            }
+            if v.place != v.pan {
+                v.place += (v.pan - v.place) * slide;
+                if (v.pan - v.place).abs() < 1e-6 {
+                    v.place = v.pan;
+                }
+            }
+            v.pan_gains_for(width)
+        };
+        let len = settings.len();
+        let plain = seconds.is_empty();
+        if self.glide_remaining == 0 && (plain || as_one) {
+            // First how loud every frame is, then the oscillators in one go.
+            take.frames = 0;
+            // A held note that has come to rest: `step` would do nothing.
+            let steady = !self.fading
+                && !self.new_onset
+                && self.level == self.velocity
+                && (self.held || self.sustained)
+                && self.decaying
+                && self.envelope == settings[0].sustain;
+            self.restart &= !steady;
+            for (f, s) in settings.iter().enumerate() {
+                if !steady && !self.step(sr, s, falls, !plain) {
+                    break;
+                }
+                take.loud[f] = self.envelope * self.level * self.fade;
+                take.gains[f] = place(self, s.width);
+                take.frames += 1;
+            }
+            let hz = self.frequency * pitch;
+            self.play_moving(sr, settings, seconds, &links[0], hz, wheel, take);
+            return len.min(take.frames + 1);
+        }
+        take.frames = len;
+        for (f, s) in settings.iter().enumerate() {
+            if !self.active {
+                take.frames = f;
+                break;
+            }
+            let link = links[f].as_ref();
+            let x = self.sample(sr, s, seconds.get(f), pitch, wheel, falls, link);
+            take.audio[f * OVERSAMPLING..][..OVERSAMPLING].copy_from_slice(&x);
+            take.loud[f] = 1.;
+            take.gains[f] = place(self, s.width);
+        }
+        take.frames
     }
 
-    /// Render `len <= BLOCK` base-rate frames of this voice directly into the oversampled
-    /// stereo bus, keeping this voice hot in L1 cache and eliminating per-sample `Settings` copies.
+    /// Render `len <= BLOCK` base-rate frames of this voice in one go, keeping it hot in L1 cache
+    /// and eliminating per-sample `Settings` copies.
     #[inline]
     #[allow(clippy::too_many_arguments)]
     fn render_block(
@@ -1521,13 +1836,15 @@ impl Voice {
         second_base: Option<&Settings>,
         pitch: f32,
         wheel: f32,
-        release_mul: f32,
+        falls: Falls,
         slide: f32,
         link: Option<&Link>,
         fixed_pan: Option<[f32; 2]>,
-        bus: &mut [[f32; BLOCK * OVERSAMPLING]; 2],
+        take: &mut Take,
     ) {
+        take.waiting = None;
         if !self.active {
+            take.frames = 0;
             return;
         }
         self.oscillator.ceiling = 1. - 0.7 * s.velocity_squeeze * (1. - self.velocity.min(1.));
@@ -1550,137 +1867,253 @@ impl Voice {
                 second_base
             }
         } else {
-            self.second.clear();
+            self.second.clear(&mut self.oscillator);
             None
         };
         let osr = sr * OVERSAMPLING as f32;
         let inv_osr = 1. / osr;
+        // First how loud every frame is, then the oscillators in one go.
+        let gains = &mut take.gains;
         let steady = !self.fading
             && !self.new_onset
             && self.level == self.velocity
             && self.glide_remaining == 0
             && (fixed_pan.is_some() || self.place == self.pan)
             && (self.held || self.sustained)
-            && self.envelope == 1.;
+            && self.decaying
+            && self.envelope == s.sustain;
+        let mut frames = len;
+        let gliding = self.glide_remaining > 0;
+        let mut pitches = [0f32; BLOCK];
         if steady {
+            let gain = self.envelope * self.level;
+            let place = fixed_pan.unwrap_or_else(|| self.pan_gains_for(s.width));
+            gains[..len].fill(place.map(|place| gain * place));
+        } else {
+            let fade_step = 1. / (DECLICK * sr);
+            let attack_step = 1. / (s.attack.max(0.002) * sr);
+            for f in 0..len {
+                if self.fading {
+                    self.fade -= fade_step;
+                    if self.fade <= 0. {
+                        self.active = false;
+                        frames = f;
+                        break;
+                    }
+                }
+                self.advance_level(sr, s.attack);
+                if self.new_onset && s.retrigger {
+                    self.oscillator
+                        .restart(s.seed, self.note, s.points, s.shape, self.restart);
+                    self.oscillator.seed_setting = s.seed;
+                }
+                if link.is_some() {
+                    if self.new_onset && !self.restart {
+                        self.second.clear(&mut self.oscillator);
+                    }
+                    if self.new_onset && s.retrigger {
+                        self.second.oscillator.restart(
+                            s.seed ^ 0x5bd1_e995,
+                            self.note,
+                            s.interact.second.points,
+                            s.shape,
+                            self.restart,
+                        );
+                        self.second.oscillator.seed_setting = s.seed;
+                    }
+                }
+                self.restart = false;
+                self.new_onset = false;
+                if self.held || self.sustained {
+                    self.hold(attack_step, s.sustain, falls.decay);
+                } else {
+                    self.envelope *= falls.release;
+                    self.above.0 = f32::NAN;
+                    if self.envelope < 0.00001 {
+                        self.envelope = 0.;
+                        self.active = false;
+                        frames = f;
+                        break;
+                    }
+                }
+                self.advance_pitch();
+                pitches[f] = self.frequency * pitch;
+                let gain = self.envelope * self.level * self.fade;
+                let place = fixed_pan.unwrap_or_else(|| {
+                    if self.place != self.pan {
+                        self.place += (self.pan - self.place) * slide;
+                        if (self.pan - self.place).abs() < 1e-6 {
+                            self.place = self.pan;
+                        }
+                    }
+                    self.pan_gains_for(s.width)
+                });
+                gains[f] = place.map(|place| gain * place);
+            }
+        }
+        take.frames = frames;
+        let audio = &mut take.audio[..frames * OVERSAMPLING];
+        if gliding {
+            for (out, &hz) in audio.chunks_exact_mut(OVERSAMPLING).zip(&pitches) {
+                if let Some(link) = link {
+                    let second = second.unwrap();
+                    out.copy_from_slice(&self.second.sample(
+                        &mut self.oscillator,
+                        hz,
+                        sr,
+                        first,
+                        second,
+                        link,
+                    ));
+                } else {
+                    for x in out {
+                        *x = self.oscillator.tick_plain(hz, inv_osr, osr, first).audio;
+                    }
+                }
+            }
+        } else {
             let hz = self.frequency * pitch;
-            let gains = fixed_pan.unwrap_or_else(|| self.pan_gains_for(s.width));
-            let g0 = self.level * gains[0];
-            let g1 = self.level * gains[1];
-            let total = len * OVERSAMPLING;
             if let Some(link) = link {
-                let sec = second.unwrap();
-                self.second.render_block_steady(
-                    &mut self.oscillator,
-                    hz,
-                    sr,
-                    len,
-                    first,
-                    sec,
-                    link,
-                    g0,
-                    g1,
-                    bus,
-                );
+                let second = second.unwrap();
+                self.play_two(sr, hz, first, second, link, Groups::Any, take);
             } else {
-                let mut audio = [0f32; BLOCK * OVERSAMPLING];
                 self.oscillator.render_const_freq(
                     hz,
                     inv_osr,
                     osr,
                     first,
-                    &mut audio[..total],
+                    audio,
                     None,
+                    None,
+                    Groups::Any,
                 );
-                for k in 0..total {
-                    let x = audio[k];
-                    bus[0][k] += x * g0;
-                    bus[1][k] += x * g1;
-                }
-            }
-            return;
-        }
-        let fade_step = 1. / (DECLICK * sr);
-        let attack_step = 1. / (s.attack.max(0.002) * sr);
-        for f in 0..len {
-            if !self.active {
-                break;
-            }
-            if self.fading {
-                self.fade -= fade_step;
-                if self.fade <= 0. {
-                    self.active = false;
-                    break;
-                }
-            }
-            self.advance_level(sr, s.attack);
-            if self.new_onset && s.retrigger {
-                self.oscillator
-                    .restart(s.seed, self.note, s.points, s.shape, self.restart);
-                self.oscillator.seed_setting = s.seed;
-            }
-            if link.is_some() {
-                if self.new_onset && !self.restart {
-                    self.second.clear();
-                }
-                if self.new_onset && s.retrigger {
-                    self.second.oscillator.restart(
-                        s.seed ^ 0x5bd1_e995,
-                        self.note,
-                        s.interact.second.points,
-                        s.shape,
-                        self.restart,
-                    );
-                    self.second.oscillator.seed_setting = s.seed;
-                }
-            }
-            self.restart = false;
-            self.new_onset = false;
-            if self.held || self.sustained {
-                self.envelope = (self.envelope + attack_step).min(1.);
-            } else {
-                self.envelope *= release_mul;
-                if self.envelope < 0.00001 {
-                    self.envelope = 0.;
-                    self.active = false;
-                    break;
-                }
-            }
-            self.advance_pitch();
-            let hz = self.frequency * pitch;
-            let gain = self.envelope * self.level * self.fade;
-            let gains = if let Some(fp) = fixed_pan {
-                fp
-            } else {
-                if self.place != self.pan {
-                    self.place += (self.pan - self.place) * slide;
-                    if (self.pan - self.place).abs() < 1e-6 {
-                        self.place = self.pan;
-                    }
-                }
-                self.pan_gains_for(s.width)
-            };
-            let g0 = gain * gains[0];
-            let g1 = gain * gains[1];
-            let base = f * OVERSAMPLING;
-            if let Some(link) = link {
-                let x =
-                    self.second
-                        .sample(&mut self.oscillator, hz, sr, first, second.unwrap(), link);
-                for k in 0..OVERSAMPLING {
-                    bus[0][base + k] += x[k] * g0;
-                    bus[1][base + k] += x[k] * g1;
-                }
-            } else {
-                for k in 0..OVERSAMPLING {
-                    let x = self.oscillator.tick_plain(hz, inv_osr, osr, first).audio;
-                    bus[0][base + k] += x * g0;
-                    bus[1][base + k] += x * g1;
-                }
             }
         }
     }
 }
+/// What a voice renders in one block, on its way to the bus.
+struct Take {
+    audio: [f32; BLOCK * OVERSAMPLING],
+    frames: usize,
+    /// Left and right, by frame.
+    gains: [[f32; 2]; BLOCK],
+    /// Only while knobs move: the level, which `sample` multiplies in first.
+    loud: [f32; BLOCK],
+    /// Two oscillators that haven't played yet: with which settings, frequency and link.
+    waiting: Option<([Settings; 2], f32, Link)>,
+}
+impl Take {
+    const NEW: Self = Self {
+        audio: [0.; BLOCK * OVERSAMPLING],
+        frames: 0,
+        gains: [[0.; 2]; BLOCK],
+        loud: [0.; BLOCK],
+        waiting: None,
+    };
+    /// After `Voice::render_block`.
+    fn add(&self, bus: &mut [[f32; BLOCK * OVERSAMPLING]; 2]) {
+        let [left, right] = bus;
+        for (((audio, left), right), [g0, g1]) in self.audio[..self.frames * OVERSAMPLING]
+            .chunks_exact(OVERSAMPLING)
+            .zip(left.chunks_exact_mut(OVERSAMPLING))
+            .zip(right.chunks_exact_mut(OVERSAMPLING))
+            .zip(&self.gains)
+        {
+            for k in 0..OVERSAMPLING {
+                left[k] += audio[k] * g0;
+                right[k] += audio[k] * g1;
+            }
+        }
+    }
+    /// After `Voice::render_moving`: multiplied in the order of `Engine::sample`.
+    fn add_moving(&self, is_drone: bool, bus: &mut [[f32; BLOCK * OVERSAMPLING]; 2]) {
+        let audio = self.audio[..self.frames * OVERSAMPLING].chunks_exact(OVERSAMPLING);
+        for (f, ((audio, loud), gains)) in audio.zip(&self.loud).zip(&self.gains).enumerate() {
+            let x = Four::of(audio) * Four::all(*loud);
+            let x = if is_drone { x * Four::all(0.24) } else { x };
+            for (bus, gain) in bus.iter_mut().zip(gains) {
+                let bus = &mut bus[f * OVERSAMPLING..][..OVERSAMPLING];
+                bus.copy_from_slice(&(Four::of(bus) + x * Four::all(*gain)).array());
+            }
+        }
+    }
+}
+/// The notes that wait, several at once: in one note every step waits for the last.
+fn play_waiting<'a>(
+    sr: f32,
+    groups: Groups,
+    group: impl Iterator<Item = (&'a mut Voice, &'a mut Take)>,
+) {
+    let pairs = group.filter_map(|(v, take)| {
+        let ([first, second], hz, link) = take.waiting.as_ref()?;
+        let out = &mut take.audio[..take.frames * OVERSAMPLING];
+        Some(
+            v.second
+                .pair(&mut v.oscillator, *hz, [first, second], link, out),
+        )
+    });
+    interact::play_together(sr, groups, pairs);
+}
+/// One note on its way from `Voice::render_modulated` to the buses.
+struct Note {
+    take: Take,
+    /// In the left half.
+    sound: [[f32; BLOCK * OVERSAMPLING]; 2],
+    /// The gains left and right at the start and at the end.
+    from: [f32; 2],
+    to: [f32; 2],
+    /// Of its own Tone.
+    coefficient: f32,
+}
+impl Note {
+    const NEW: Self = Self {
+        take: Take::NEW,
+        sound: [[0.; BLOCK * OVERSAMPLING]; 2],
+        from: [0.; 2],
+        to: [0.; 2],
+        coefficient: 0.,
+    };
+    fn add(&self, total: usize, bus: &mut [[f32; BLOCK * OVERSAMPLING]; 2]) {
+        for (c, bus) in bus.iter_mut().enumerate() {
+            let step = (self.to[c] - self.from[c]) / total as f32;
+            let own = &self.sound[0][..total];
+            for ((bus, x), count) in bus.iter_mut().zip(own).zip(&COUNT) {
+                *bus += x * (self.from[c] + step * count);
+            }
+        }
+    }
+    /// The own Tone of several notes, side by side: every step of a filter waits for its last.
+    fn tones(notes: &mut [Self; NOTES], lows: &mut [[f32; 2]; NOTES], total: usize) {
+        let keep: [f32; NOTES] = std::array::from_fn(|n| 1. - notes[n].coefficient);
+        // Exactly what is left of 1, so a steady level stays where it is.
+        let coefficient = keep.map(|keep| 1. - keep);
+        let (keep, coefficient) = (Four::new(keep), Four::new(coefficient));
+        let mut one = Four::new(lows.map(|low| low[0]));
+        let mut two = Four::new(lows.map(|low| low[1]));
+        for t in 0..total {
+            let x = Four::new(std::array::from_fn(|n| notes[n].sound[0][t]));
+            one = one * keep + coefficient * x;
+            two = two * keep + coefficient * one;
+            for (note, x) in notes.iter_mut().zip(two.array()) {
+                note.sound[0][t] = x;
+            }
+        }
+        let (one, two) = (one.array(), two.array());
+        *lows = std::array::from_fn(|n| [one[n], two[n]]);
+    }
+}
+/// How many notes play side by side where that is faster.
+const NOTES: usize = 4;
+/// 1, 2, 3...
+const COUNT: [f32; BLOCK * OVERSAMPLING] = {
+    let mut count = [0.; BLOCK * OVERSAMPLING];
+    let mut k = 0;
+    while k < count.len() {
+        count[k] = (k + 1) as f32;
+        k += 1;
+    }
+    count
+};
 impl Voice {
     /// Go on with the sources by `dt` seconds.
     fn move_sources(
@@ -1711,16 +2144,18 @@ impl Voice {
         len: usize,
         s: &Settings,
         m: &Modulation,
+        moved: &Moved,
         pitch: f32,
         wheel: f32,
-        release_mul: f32,
-        [shared, own_tone]: [bool; 2],
+        falls: Falls,
+        own_tone: bool,
         middle: Option<[f32; 2]>,
-        buses: &mut [[[f32; BLOCK * OVERSAMPLING]; 2]; 2],
+        note: &mut Note,
     ) {
         let mut s = *s;
-        let level = self.mods.apply(m, &mut s);
-        self.oscillator.keep_level = m.moves(Target::Points);
+        let level = self.mods.apply(m, moved, &mut s);
+        let pitch = pitch * self.mods.pitch(m, moved);
+        self.oscillator.keep_level = moved[Target::Points as usize];
         if self.link.0 != s.interact.amount || self.link.1 != s.interact.mode {
             self.link = (
                 s.interact.amount,
@@ -1748,8 +2183,7 @@ impl Voice {
             self.gains
         };
         self.gains = to;
-        // The note alone, in the left half.
-        let mut own = [[0f32; BLOCK * OVERSAMPLING]; 2];
+        (note.from, note.to) = (from, to);
         self.render_block(
             sr,
             len,
@@ -1757,37 +2191,15 @@ impl Voice {
             second_base.as_ref(),
             pitch,
             wheel,
-            release_mul,
+            falls,
             slide,
             link.as_ref(),
             Some([1., 0.]),
-            &mut own,
+            &mut note.take,
         );
-        let total = len * OVERSAMPLING;
-        let own = &mut own[0][..total];
-        let add = |bus: &mut [[f32; BLOCK * OVERSAMPLING]; 2], own: &[f32]| {
-            for (c, bus) in bus.iter_mut().enumerate() {
-                let step = (to[c] - from[c]) / total as f32;
-                for (k, (bus, x)) in bus.iter_mut().zip(own).enumerate() {
-                    *bus += x * (from[c] + step * (k + 1) as f32);
-                }
-            }
-        };
-        if shared {
-            add(&mut buses[0], own);
-        }
         if own_tone {
-            let coefficient =
+            note.coefficient =
                 1. - (-TAU * s.tone.clamp(80., sr * 0.45) / (sr * OVERSAMPLING as f32)).exp();
-            if self.low[0].is_nan() {
-                self.low = [own[0]; 2];
-            }
-            for x in own.iter_mut() {
-                self.low[0] += coefficient * (*x - self.low[0]);
-                self.low[1] += coefficient * (self.low[0] - self.low[1]);
-                *x = self.low[1];
-            }
-            add(&mut buses[1], own);
         } else {
             self.low = [f32::NAN; 2];
         }
@@ -1846,10 +2258,30 @@ impl Bend {
         }
     }
 }
+/// What the envelope is multiplied by on every sample while it falls.
+#[derive(Clone, Copy)]
+struct Falls {
+    decay: f32,
+    release: f32,
+}
+impl Falls {
+    const NONE: Self = Self {
+        decay: 1.,
+        release: 1.,
+    };
+}
+/// All voices, by the seeds of their walks. Built one by one, never all on the stack.
+fn voices(seed: impl Fn(u64) -> u64) -> Box<[Voice]> {
+    (0..VOICES as u64).map(|i| Voice::new(seed(i))).collect()
+}
 pub struct Engine {
-    voices: [Voice; VOICES],
+    /// Boxed: together they are larger than the stack a host may give the thread it loads on.
+    voices: Box<[Voice]>,
     /// Stolen voices, fading out while the new notes attack.
-    ghosts: [Voice; VOICES],
+    /// Room to work in, for as many notes as play side by side.
+    takes: Box<[Take; NOTES]>,
+    notes: Box<[Note; NOTES]>,
+    ghosts: Box<[Voice]>,
     keys: [HeldNote; 16 * 128],
     mono: bool,
     glide: f32,
@@ -1870,8 +2302,8 @@ pub struct Engine {
     last_tone: f32,
     last_transpose: f32,
     pitch_ratio: f32,
-    last_release: f32,
-    release_mul: f32,
+    last_falls: [f32; 2],
+    falls: Falls,
     last_interact_amount: f32,
     last_interact_mode: Interaction,
     cached_link: Option<Link>,
@@ -1893,8 +2325,10 @@ pub struct Engine {
 impl Engine {
     pub fn new(sample_rate: f32) -> Self {
         Self {
-            voices: std::array::from_fn(|i| Voice::new(0x123456789abc + i as u64 * 7777)),
-            ghosts: std::array::from_fn(|i| Voice::new(1 + i as u64)),
+            voices: voices(|i| 0x123456789abc + i * 7777),
+            takes: Box::new([Take::NEW; NOTES]),
+            notes: Box::new([Note::NEW; NOTES]),
+            ghosts: voices(|i| 1 + i),
             keys: [HeldNote::default(); 16 * 128],
             mono: false,
             glide: 0.,
@@ -1915,8 +2349,8 @@ impl Engine {
             last_tone: -1.,
             last_transpose: 0.,
             pitch_ratio: 1.,
-            last_release: -1.,
-            release_mul: 1.,
+            last_falls: [-1.; 2],
+            falls: Falls::NONE,
             last_interact_amount: -1.,
             last_interact_mode: Interaction::Fm,
             cached_link: None,
@@ -1934,13 +2368,13 @@ impl Engine {
     }
     /// Clear transport state without allocating on the audio thread.
     pub fn reset(&mut self) {
-        for v in &mut self.voices {
+        for v in self.voices.iter_mut() {
             v.active = false;
             v.envelope = 0.;
             v.held = false;
             v.sustained = false;
         }
-        for v in &mut self.ghosts {
+        for v in self.ghosts.iter_mut() {
             v.active = false;
         }
         self.drone.active = false;
@@ -2133,7 +2567,7 @@ impl Engine {
             self.select_mono();
             return;
         }
-        for v in &mut self.voices {
+        for v in self.voices.iter_mut() {
             if v.note == note && v.channel == channel && v.held {
                 v.held = false;
                 v.sustained = self.sustain[channel as usize];
@@ -2152,7 +2586,7 @@ impl Engine {
                 for k in &mut self.keys[channel as usize * 128..(channel as usize + 1) * 128] {
                     k.sustained = false;
                 }
-                for v in &mut self.voices {
+                for v in self.voices.iter_mut() {
                     if v.channel == channel {
                         v.sustained = false;
                     }
@@ -2162,7 +2596,7 @@ impl Engine {
             self.sustain[channel as usize] = false;
             self.keys[channel as usize * 128..(channel as usize + 1) * 128]
                 .fill(HeldNote::default());
-            for v in &mut self.voices {
+            for v in self.voices.iter_mut() {
                 if v.channel == channel {
                     v.held = false;
                     v.sustained = false;
@@ -2192,7 +2626,7 @@ impl Engine {
                 }
             }
         }
-        for v in &mut self.voices {
+        for v in self.voices.iter_mut() {
             if v.active {
                 if let Some(hz) = frequency(v.note, v.channel).filter(|h| valid_frequency(*h)) {
                     v.tune(
@@ -2225,7 +2659,7 @@ impl Engine {
             self.pressures[channel as usize] = value;
             return;
         };
-        for v in &mut self.voices {
+        for v in self.voices.iter_mut() {
             if v.active && v.note == note && v.channel == channel {
                 v.pressure = value;
             }
@@ -2297,9 +2731,13 @@ impl Engine {
             self.last_transpose = s.transpose;
             self.pitch_ratio = 2f32.powf(s.transpose / 12.);
         }
-        if self.last_release != s.release {
-            self.last_release = s.release;
-            self.release_mul = (-6.907755 / (s.release.max(0.01) * self.sample_rate)).exp();
+        if self.last_falls != [s.decay, s.release] {
+            self.last_falls = [s.decay, s.release];
+            let fall = |seconds: f32| (-6.907755 / (seconds.max(0.01) * self.sample_rate)).exp();
+            self.falls = Falls {
+                decay: fall(s.decay),
+                release: fall(s.release),
+            };
         }
         if self.last_interact_amount != s.interact.amount
             || self.last_interact_mode != s.interact.mode
@@ -2344,7 +2782,7 @@ impl Engine {
             }
             self.update_cached(s);
             let pitch = self.pitch_ratio;
-            let release_mul = self.release_mul;
+            let falls = self.falls;
             let link = self.cached_link;
             let second_base = link.map(|_| {
                 let mut sec = *s;
@@ -2353,49 +2791,48 @@ impl Engine {
             });
             let mut bus = [[0f32; BLOCK * OVERSAMPLING]; 2];
             if any_active {
-                for v in self.voices.iter_mut().chain(&mut self.ghosts) {
-                    if !v.active {
-                        continue;
+                // The drone wasn't played at any velocity.
+                let steady = self.drone.active.then_some(Settings {
+                    velocity_squeeze: 0.,
+                    sustain: 1.,
+                    ..*s
+                });
+                let drone_second = link.and(steady.as_ref()).map(|steady| {
+                    let mut second = *steady;
+                    steady.interact.second.apply(&mut second);
+                    second
+                });
+                let sr = self.sample_rate;
+                let voices = self.voices.iter_mut().chain(self.ghosts.iter_mut());
+                let voices = voices.map(|v| (v, false)).chain([(&mut self.drone, true)]);
+                let mut voices = voices.filter(|(v, _)| v.active);
+                loop {
+                    let mut group: [Option<(&mut Voice, bool)>; NOTES] =
+                        std::array::from_fn(|_| voices.next());
+                    for (v, take) in group.iter_mut().zip(&mut *self.takes) {
+                        let Some((v, is_drone)) = v else { continue };
+                        let channel = v.channel as usize;
+                        let (s, second, bend, middle) =
+                            if let (true, Some(s)) = (*is_drone, &steady) {
+                                (s, &drone_second, 1., Some([0.24 * 0.707; 2]))
+                            } else {
+                                (s, &second_base, self.bends[channel].ratio, None)
+                            };
+                        let (pitch, wheel) = (pitch * bend, self.wheels[channel].value);
+                        let (second, link) = (second.as_ref(), link.as_ref());
+                        v.render_block(
+                            sr, len, s, second, pitch, wheel, falls, slide, link, middle, take,
+                        );
                     }
-                    let channel = v.channel as usize;
-                    v.render_block(
-                        self.sample_rate,
-                        len,
-                        s,
-                        second_base.as_ref(),
-                        pitch * self.bends[channel].ratio,
-                        self.wheels[channel].value,
-                        release_mul,
-                        slide,
-                        link.as_ref(),
-                        None,
-                        &mut bus,
-                    );
-                }
-                if self.drone.active {
-                    let wheel = self.wheels[self.drone.channel as usize].value;
-                    let steady = Settings {
-                        velocity_squeeze: 0.,
-                        ..*s
-                    };
-                    let drone_sec = link.map(|_| {
-                        let mut sec = steady;
-                        steady.interact.second.apply(&mut sec);
-                        sec
-                    });
-                    self.drone.render_block(
-                        self.sample_rate,
-                        len,
-                        &steady,
-                        drone_sec.as_ref(),
-                        pitch,
-                        wheel,
-                        release_mul,
-                        slide,
-                        link.as_ref(),
-                        Some([0.24 * 0.707, 0.24 * 0.707]),
-                        &mut bus,
-                    );
+                    let playing = group.iter_mut().flatten().map(|(v, _)| &mut **v);
+                    play_waiting(sr, Groups::Any, playing.zip(&mut *self.takes));
+                    let there = group.iter().flatten().count();
+                    for take in &self.takes[..there] {
+                        take.add(&mut bus);
+                    }
+                    if there < NOTES {
+                        break;
+                    }
                 }
             }
             self.decimator.process_block(&bus, len, chunk);
@@ -2406,6 +2843,111 @@ impl Engine {
             }
             self.split = 0;
             self.finish(chunk, s.gain);
+        }
+    }
+    /// `sample` for every one of `settings`, bit for bit, but voice by voice: for knobs that move.
+    /// Only what glides may differ between them, not switches, Attack, Decay, Sustain or Release.
+    pub fn render_moving(&mut self, settings: &[Settings], out: &mut [[f32; 2]]) {
+        let slide = 1. / (DECLICK * self.sample_rate);
+        for (settings, chunk) in settings.chunks(BLOCK).zip(out.chunks_mut(BLOCK)) {
+            let gliding = self.wheels.iter().any(|w| w.value != w.target)
+                || self.bends.iter().any(|b| {
+                    let still = |s: &Settings| b.semitones.value == b.position * s.bend_range;
+                    !settings.iter().all(still)
+                });
+            if gliding || !(self.drone.active || self.any_active()) {
+                for (frame, s) in chunk.iter_mut().zip(settings) {
+                    *frame = self.sample(s);
+                }
+                continue;
+            }
+            let len = chunk.len();
+            let mut tones = [0f32; BLOCK];
+            let mut links = [None; BLOCK];
+            for ((s, tone), link) in settings.iter().zip(&mut tones).zip(&mut links) {
+                self.update_cached(s);
+                (*tone, *link) = (self.tone_coeff, self.cached_link);
+            }
+            let (pitch, falls) = (self.pitch_ratio, self.falls);
+            let second_of = |s: &Settings| {
+                let mut second = *s;
+                s.interact.second.apply(&mut second);
+                second
+            };
+            let linked = links[..len].iter().any(|l| l.is_some());
+            let seconds_of = |settings: &[Settings]| {
+                let mut seconds = [Settings::default(); BLOCK];
+                for (second, s) in seconds.iter_mut().zip(settings) {
+                    *second = second_of(s);
+                }
+                seconds
+            };
+            // Only what is needed: these are big.
+            let seconds = linked.then(|| seconds_of(settings));
+            let drone = self.drone.active.then(|| {
+                let mut steady = [Settings::default(); BLOCK];
+                for (steady, s) in steady.iter_mut().zip(settings) {
+                    *steady = Settings {
+                        velocity_squeeze: 0.,
+                        sustain: 1.,
+                        ..*s
+                    };
+                }
+                (steady, linked.then(|| seconds_of(&steady[..len])))
+            });
+            // With two oscillators: do they play the whole block alike?
+            let as_one = linked
+                && links[..len].iter().all(|link| link == &links[0])
+                && settings.iter().all(|s| s.plays_like(&settings[0]));
+            let mut bus = [[0f32; BLOCK * OVERSAMPLING]; 2];
+            let mut there = 0;
+            {
+                let sr = self.sample_rate;
+                let voices = self.voices.iter_mut().chain(self.ghosts.iter_mut());
+                let voices = voices.map(|v| (v, false)).chain([(&mut self.drone, true)]);
+                let mut voices = voices.filter(|(v, _)| v.active);
+                loop {
+                    let mut group: [Option<(&mut Voice, bool)>; NOTES] =
+                        std::array::from_fn(|_| voices.next());
+                    for (v, take) in group.iter_mut().zip(&mut *self.takes) {
+                        let Some((v, is_drone)) = v else { continue };
+                        let channel = v.channel as usize;
+                        let (settings, seconds, bend) = match &drone {
+                            Some((steady, seconds)) if *is_drone => (&steady[..len], seconds, 1.),
+                            _ => (settings, &seconds, self.bends[channel].ratio),
+                        };
+                        let seconds = seconds.as_ref().map_or(&[][..], |seconds| &seconds[..len]);
+                        there = there.max(v.render_moving(
+                            sr,
+                            settings,
+                            seconds,
+                            &links,
+                            as_one,
+                            pitch * bend,
+                            self.wheels[channel].value,
+                            falls,
+                            slide,
+                            *is_drone,
+                            take,
+                        ));
+                    }
+                    let playing = group.iter_mut().flatten().map(|(v, _)| &mut **v);
+                    play_waiting(sr, Groups::Whole(0), playing.zip(&mut *self.takes));
+                    for ((_, is_drone), take) in group.iter().flatten().zip(&*self.takes) {
+                        take.add_moving(*is_drone, &mut bus);
+                    }
+                    if group[NOTES - 1].is_none() {
+                        break;
+                    }
+                }
+            }
+            self.idle_samples = (len - there) as u32;
+            self.decimator.process_block(&bus, len, chunk);
+            for ((frame, s), tone) in chunk.iter_mut().zip(settings).zip(tones) {
+                self.tone_coeff = tone;
+                self.block_dc_and_tone(std::slice::from_mut(frame));
+                self.limit(std::slice::from_mut(frame), s.gain);
+            }
         }
     }
     /// DC blocker, Tone, Output and the soft limit.
@@ -2498,11 +3040,19 @@ impl Engine {
         if !self.modulated {
             self.modulated = true;
             // The levels go on from where `render_block` had them.
-            for v in self.voices.iter_mut().chain(&mut self.ghosts) {
+            for v in self.voices.iter_mut().chain(self.ghosts.iter_mut()) {
                 v.gains = v.pan_gains_for(s.width);
             }
             self.drone.gains = [0.24 * 0.707; 2];
         }
+        let moved = m.moved();
+        let mut buses = [[[0f32; BLOCK * OVERSAMPLING]; 2]; 2];
+        // The drone wasn't played at any velocity.
+        let steady = Settings {
+            velocity_squeeze: 0.,
+            sustain: 1.,
+            ..*s
+        };
         for chunk in out.chunks_mut(STEP) {
             let len = chunk.len();
             let near = 1. - (1. - slide).powi(len as i32);
@@ -2539,50 +3089,74 @@ impl Engine {
             }
             let (settled, fade) = self.split_times();
             let shared = !split || self.split < settled + fade;
-            let tones = [shared, split];
             self.update_cached(s);
-            let (pitch, release_mul) = (self.pitch_ratio, self.release_mul);
-            let mut buses = [[[0f32; BLOCK * OVERSAMPLING]; 2]; 2];
-            for v in self.voices.iter_mut().chain(&mut self.ghosts) {
-                if !v.active {
-                    continue;
+            let (pitch, falls) = (self.pitch_ratio, self.falls);
+            let total = len * OVERSAMPLING;
+            for bus in buses.iter_mut().flatten() {
+                bus[..total].fill(0.);
+            }
+            {
+                let notes = &mut *self.notes;
+                let voices = self.voices.iter_mut().chain(self.ghosts.iter_mut());
+                let voices = voices.map(|v| (v, false)).chain([(&mut self.drone, true)]);
+                let mut voices = voices.filter(|(v, _)| v.active);
+                loop {
+                    let mut group: [Option<(&mut Voice, bool)>; NOTES] =
+                        std::array::from_fn(|_| voices.next());
+                    let mut lows = [[0f32; 2]; NOTES];
+                    for (v, note) in group.iter_mut().zip(&mut *notes) {
+                        let Some((v, is_drone)) = v else { continue };
+                        let channel = v.channel as usize;
+                        let (s, bend, middle) = if *is_drone {
+                            (&steady, 1., Some([0.24 * 0.707; 2]))
+                        } else {
+                            (s, self.bends[channel].ratio, None)
+                        };
+                        let wheel = self.wheels[channel].value;
+                        let pitch = pitch * bend;
+                        v.render_modulated(
+                            sr, len, s, m, &moved, pitch, wheel, falls, split, middle, note,
+                        );
+                    }
+                    let playing = group.iter_mut().flatten().map(|(v, _)| &mut **v);
+                    play_waiting(
+                        sr,
+                        Groups::Any,
+                        playing.zip(notes.iter_mut().map(|note| &mut note.take)),
+                    );
+                    let playing = group.iter_mut().flatten();
+                    for (((v, _), note), low) in playing.zip(&mut *notes).zip(&mut lows) {
+                        note.sound[0][..total].fill(0.);
+                        note.take.add(&mut note.sound);
+                        if split && v.low[0].is_nan() {
+                            v.low = [note.sound[0][0]; 2];
+                        }
+                        *low = v.low;
+                        if shared {
+                            note.add(total, &mut buses[0]);
+                        }
+                    }
+                    let there = group.iter().flatten().count();
+                    if split && there > 0 {
+                        Note::tones(notes, &mut lows, total);
+                        for (((v, _), note), low) in
+                            group.iter_mut().flatten().zip(&*notes).zip(lows)
+                        {
+                            v.low = low;
+                            note.add(total, &mut buses[1]);
+                        }
+                    }
+                    if there < NOTES {
+                        break;
+                    }
                 }
-                let channel = v.channel as usize;
-                v.render_modulated(
-                    sr,
-                    len,
-                    s,
-                    m,
-                    pitch * self.bends[channel].ratio,
-                    self.wheels[channel].value,
-                    release_mul,
-                    tones,
-                    None,
-                    &mut buses,
-                );
             }
-            if self.drone.active {
-                let steady = Settings {
-                    velocity_squeeze: 0.,
-                    ..*s
-                };
-                self.drone.render_modulated(
-                    sr,
-                    len,
-                    &steady,
-                    m,
-                    pitch,
-                    self.wheels[self.drone.channel as usize].value,
-                    release_mul,
-                    tones,
-                    Some([0.24 * 0.707; 2]),
-                    &mut buses,
-                );
-            }
-            // Both always run, so either has the last samples when it is heard again.
-            self.decimator.process_block(&buses[0], len, chunk);
+            // Once the notes have their own Tone, nobody hears the shared one any more.
             if shared {
+                self.decimator.process_block(&buses[0], len, chunk);
                 self.block_dc_and_tone(chunk);
+            } else {
+                self.decimator.process_silence(len);
             }
             if split {
                 let mut own = [[0f32; 2]; STEP];
@@ -2606,7 +3180,7 @@ impl Engine {
                 }
             }
         }
-        for v in &mut self.ghosts {
+        for v in self.ghosts.iter_mut() {
             if v.active {
                 v.move_sources(m, clock, dt, &self.wheels, &self.pressures);
             }
@@ -2672,7 +3246,7 @@ impl Engine {
         }
         self.update_cached(s);
         let pitch = self.pitch_ratio;
-        let release_mul = self.release_mul;
+        let falls = self.falls;
         let link = self.cached_link;
         let mut bus = [[0.; OVERSAMPLING]; 2];
         if any_active {
@@ -2681,7 +3255,7 @@ impl Engine {
                 s.interact.second.apply(&mut sec);
                 sec
             });
-            for v in self.voices.iter_mut().chain(&mut self.ghosts) {
+            for v in self.voices.iter_mut().chain(self.ghosts.iter_mut()) {
                 if !v.active {
                     continue;
                 }
@@ -2692,7 +3266,7 @@ impl Engine {
                     second_base.as_ref(),
                     pitch * self.bends[channel].ratio,
                     self.wheels[channel].value,
-                    release_mul,
+                    falls,
                     link.as_ref(),
                 );
                 if v.place != v.pan {
@@ -2714,6 +3288,7 @@ impl Engine {
                 // It wasn't played at any velocity.
                 let steady = Settings {
                     velocity_squeeze: 0.,
+                    sustain: 1.,
                     ..*s
                 };
                 let drone_sec = link.map(|_| {
@@ -2727,7 +3302,7 @@ impl Engine {
                     drone_sec.as_ref(),
                     pitch,
                     wheel,
-                    release_mul,
+                    falls,
                     link.as_ref(),
                 );
                 for bus in &mut bus {
@@ -2876,7 +3451,7 @@ mod tests {
                 gain: 1.,
                 ..Settings::default()
             };
-            for note in 100..108 {
+            for note in 108 - VOICES as u8..108 {
                 e.note_on(0, note, 1.);
             }
             for dist in [

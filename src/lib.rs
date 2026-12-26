@@ -7,6 +7,7 @@ use std::sync::{
 };
 mod browser;
 mod detail;
+mod dice;
 mod drone;
 mod editor;
 #[allow(dead_code)]
@@ -19,9 +20,11 @@ mod modulation;
 mod play;
 mod presets;
 mod sound;
+mod theme;
 mod tuning;
 mod update_check;
 mod visuals;
+mod window_size;
 
 /// Into the FX chain 12 dB down, and back up after it. Keeps GENDY's chords and hot output
 /// levels in MULTI's calibrated sweet spot (−18 dBFS RMS) so DIODE, PHASER, CHORUS and DELAY
@@ -375,6 +378,11 @@ pub struct GendyParams {
     // Last, so hosts that go by place find the others where they were.
     #[nested(group = "MOD")]
     pub modulation: modulation::ModParams,
+    // The volume's, with Attack and Release. After MOD for the same reason.
+    #[id = "decay"]
+    pub decay: FloatParam,
+    #[id = "sustain"]
+    pub sustain: FloatParam,
 }
 fn percent(name: &str, default: f32) -> FloatParam {
     FloatParam::new(name, default, FloatRange::Linear { min: 0., max: 1. })
@@ -384,7 +392,10 @@ fn percent(name: &str, default: f32) -> FloatParam {
 impl Default for GendyParams {
     fn default() -> Self {
         Self {
-            editor_state: EguiState::from_size(1000, 700),
+            editor_state: {
+                let (width, height) = window_size::last();
+                EguiState::from_size(width, height)
+            },
             drone_pitch: drone::DronePitch::default(),
             preset: Mutex::new(presets::Chosen::Factory(0).text()),
             mono: BoolParam::new("Monophonic", false),
@@ -473,6 +484,17 @@ impl Default for GendyParams {
             even: BoolParam::new("Even evolution across pitch", false),
             interact: interact::InteractParams::default(),
             modulation: modulation::ModParams::default(),
+            decay: FloatParam::new(
+                "Decay",
+                0.6,
+                FloatRange::Skewed {
+                    min: 0.02,
+                    max: 8.,
+                    factor: FloatRange::skew_factor(-1.5),
+                },
+            )
+            .with_value_to_string(Arc::new(|v| format!("{v:.2} s"))),
+            sustain: percent("Sustain", 1.),
             fx: std::array::from_fn(FxParams::new),
             fx_order: Arc::new(RwLock::new(default_fx_order())),
             edits: IntParam::new(
@@ -532,6 +554,8 @@ impl GendyParams {
             tone: self.tone.smoothed.next(),
             width: self.width.smoothed.next(),
             attack: self.attack.value(),
+            decay: self.decay.value(),
+            sustain: self.sustain.value(),
             release: self.release.value(),
             // The bottom of the Output knob (-36 dB) is silence.
             gain: *last_gain_lin,
@@ -578,6 +602,8 @@ impl GendyParams {
             tone: self.tone.smoothed.next_step(steps),
             width: self.width.smoothed.next_step(steps),
             attack: self.attack.value(),
+            decay: self.decay.value(),
+            sustain: self.sustain.value(),
             release: self.release.value(),
             gain: *last_gain_lin,
             transpose: self.transpose.value() as f32,
@@ -876,12 +902,14 @@ impl Plugin for Gendy {
                     place.beat = place.beat.map(|b| b + slice.len() as f64 * per_beat);
                 }
             } else if self.params.is_smoothing() {
-                for frame in slice.iter_mut() {
-                    let settings = self
+                let mut settings = [gendy_dsp::Settings::default(); FX_BLOCK];
+                let settings = &mut settings[..chunk];
+                for settings in settings.iter_mut() {
+                    *settings = self
                         .params
                         .settings(&mut self.last_gain_db, &mut self.last_gain_lin);
-                    *frame = self.engine.sample(&settings);
                 }
+                self.engine.render_moving(settings, slice);
             } else {
                 let settings = self.params.settings_step(
                     chunk as u32,

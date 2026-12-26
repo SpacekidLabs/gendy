@@ -4,19 +4,29 @@ use super::{
     MAX_POINTS,
 };
 
-struct Dice(Rng);
+/// Numbers by chance, the same ones for the same seed.
+pub struct Dice(Rng);
 impl Dice {
-    fn between(&mut self, low: f32, high: f32) -> f32 {
+    pub fn new(seed: u64) -> Self {
+        let mut d = Self(Rng((seed ^ 0x9e3779b97f4a7c15)
+            .wrapping_mul(0xA71391F281CA39)
+            .max(1)));
+        for _ in 0..16 {
+            d.0.next();
+        }
+        d
+    }
+    pub fn between(&mut self, low: f32, high: f32) -> f32 {
         low + (high - low) * self.0.next()
     }
     /// Even in octaves.
-    fn ratio(&mut self, low: f32, high: f32) -> f32 {
+    pub fn ratio(&mut self, low: f32, high: f32) -> f32 {
         low * (high / low).powf(self.0.next())
     }
-    fn chance(&mut self, probability: f32) -> bool {
+    pub fn chance(&mut self, probability: f32) -> bool {
         self.0.next() < probability
     }
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+    pub fn pick<T: Copy>(&mut self, from: &[T]) -> T {
         from[((self.0.next() * from.len() as f32) as usize).min(from.len() - 1)]
     }
     fn points(&mut self) -> usize {
@@ -35,12 +45,7 @@ impl Dice {
 /// The detailed stochastic controls stay neutral, and the playing settings at their
 /// defaults: the caller keeps its own.
 pub fn random_sound(seed: u64) -> Settings {
-    let mut d = Dice(Rng((seed ^ 0x9e3779b97f4a7c15)
-        .wrapping_mul(0xA71391F281CA39)
-        .max(1)));
-    for _ in 0..16 {
-        d.0.next();
-    }
+    let mut d = Dice::new(seed);
     let mut s = Settings {
         amplitude: d.ratio(0.04, 0.9),
         time: d.ratio(0.04, 0.9),

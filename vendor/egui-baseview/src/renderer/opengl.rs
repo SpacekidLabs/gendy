@@ -2,6 +2,7 @@ use egui_glow::PainterError;
 use thiserror::Error;
 
 pub mod renderer;
+mod triangles;
 
 #[derive(Error, Debug)]
 pub enum OpenGlError {

@@ -5,4 +5,5 @@ pub mod diode;
 pub mod dsp;
 pub mod engine;
 pub mod reverb;
+pub mod spring;
 pub mod wet;

@@ -271,7 +271,7 @@ impl Settings {
 
 /// `~/Library/Application Support/SpaceKidLabs/<name>/updates.json` on macOS,
 /// `%APPDATA%\SpaceKidLabs\<name>\updates.json` on Windows.
-fn settings_file(name: &str) -> Option<PathBuf> {
+pub(crate) fn settings_file(name: &str) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]

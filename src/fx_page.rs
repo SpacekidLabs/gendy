@@ -4,10 +4,11 @@
 //! The five free SpaceKidLabs signature effects are DIODE, PHASER, CHORUS, DELAY, and REVERB.
 use crate::{
     clean_fx_order,
-    editor::{colored_card, surface, Page, BG, BLUE, CORAL, GREEN, GRID, INK, MINT, MUTED, PANEL},
-    fx::{rgb, Setting, N, SPECS},
+    editor::{choose_from, colored_card, raised, Choice, Page},
+    fx::{Setting, N, SPECS},
     fx_pictures, mark_edit,
     sound::set as change,
+    theme::{self, t},
     GendyParams,
 };
 use nih_plug::prelude::*;
@@ -55,21 +56,15 @@ fn write_order(setter: &ParamSetter, p: &GendyParams, order: [usize; N]) {
     mark_edit(setter, p);
 }
 
-/// MULTI signature colour for effect `fx`.
-pub(crate) fn multi_fill(fx: usize) -> Color32 {
-    let [r, g, b] = rgb(SPECS[fx].colour[0]);
-    Color32::from_rgb(r, g, b)
-}
-
 /// Contrasting knob arc colour for effect `fx` (or Mix).
 fn arc_color(fx: usize, is_mix: bool) -> Color32 {
     if is_mix {
-        return MINT;
+        return t().arcs[1];
     }
     match fx {
-        1 => BLUE,  // CHORUS (teal) -> blue arc
-        4 => CORAL, // PHASER (lime-yellow) -> coral arc
-        _ => MINT,  // DIODE, DELAY, REVERB -> mint arc
+        1 => t().chorus_arc,
+        4 => t().arcs[0], // PHASER
+        _ => t().arcs[1], // DIODE, DELAY, REVERB
     }
 }
 
@@ -78,11 +73,12 @@ pub(crate) fn dim(c: Color32, on: bool) -> Color32 {
     if on {
         c
     } else {
+        let off = t().strip_off;
         let blend = |a: u8, b: u8| ((a as f32 * 0.45) + (b as f32 * 0.55)).round() as u8;
         Color32::from_rgb(
-            blend(c.r(), PANEL.r()),
-            blend(c.g(), PANEL.g()),
-            blend(c.b(), PANEL.b()),
+            blend(c.r(), off.r()),
+            blend(c.g(), off.g()),
+            blend(c.b(), off.b()),
         )
     }
 }
@@ -136,7 +132,7 @@ pub(crate) fn show(ui: &mut Ui, page: &Page, st: &mut State) {
                 Align2::CENTER_CENTER,
                 "›",
                 FontId::monospace(13.),
-                MUTED,
+                t().muted,
             );
         }
         strip(ui, page, st, r, slot, fx);
@@ -150,13 +146,12 @@ pub(crate) fn show(ui: &mut Ui, page: &Page, st: &mut State) {
             if let Some(to) = (0..N).find(|&j| slot_rect(j).contains(pos)) {
                 if to != from {
                     let target = slot_rect(to);
-                    ui.painter().rect_filled(
-                        target,
-                        14,
-                        Color32::from_rgba_unmultiplied(166, 244, 183, 55),
-                    );
+                    let (c, round) = (t().chosen, t().round(14));
+                    let tint = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 55);
+                    ui.painter().rect_filled(target, round, tint);
+                    let edge = Stroke::new(3., t().ink);
                     ui.painter()
-                        .rect_stroke(target, 14, Stroke::new(3., INK), StrokeKind::Inside);
+                        .rect_stroke(target, round, edge, StrokeKind::Inside);
                 }
                 if released && to != from {
                     let fx = order[from];
@@ -180,19 +175,16 @@ pub(crate) fn show(ui: &mut Ui, page: &Page, st: &mut State) {
                     .painter()
                     .clone()
                     .with_layer_id(LayerId::new(Order::Tooltip, Id::new("fx-drag-tag")));
-                painter.rect_filled(
-                    tag.translate(vec2(3., 3.)),
-                    9,
-                    Color32::from_black_alpha(48),
-                );
-                painter.rect_filled(tag, 9, multi_fill(order[from]));
-                painter.rect_stroke(tag, 9, Stroke::new(2., INK), StrokeKind::Inside);
+                let (round, shade) = (t().round(9), Color32::from_black_alpha(48));
+                painter.rect_filled(tag.translate(vec2(3., 3.)), round, shade);
+                painter.rect_filled(tag, round, t().solid(t().strip(order[from])));
+                theme::outline(&painter, tag, round, 2.);
                 painter.text(
                     tag.center(),
                     Align2::CENTER_CENTER,
                     name,
                     FontId::monospace(12.),
-                    INK,
+                    t().ink,
                 );
             }
         }
@@ -220,13 +212,13 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
     let f = &page.p.fx[fx];
     let on = f.on.value();
 
-    let card_fill = if on { multi_fill(fx) } else { PANEL };
+    let card_fill = if on { t().strip(fx) } else { t().strip_off };
     colored_card(ui, r, card_fill);
     if st.drag == Some(slot) {
         ui.painter().rect_stroke(
             r.shrink(2.),
-            12,
-            Stroke::new(2., INK.gamma_multiply(0.45)),
+            t().round(12),
+            Stroke::new(2., t().ink.gamma_multiply(0.45)),
             StrokeKind::Inside,
         );
     }
@@ -246,9 +238,9 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         st.mode_menu = None;
     }
     let grip_col = if drag_resp.hovered() || st.drag == Some(slot) {
-        INK
+        t().ink
     } else {
-        INK.gamma_multiply(0.55)
+        t().ink.gamma_multiply(0.55)
     };
     grip(ui, r.min + vec2(13., 24.), grip_col);
     ui.painter().text(
@@ -256,7 +248,7 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         Align2::LEFT_CENTER,
         spec.name,
         FontId::monospace(12.),
-        if on { INK } else { MUTED },
+        if on { t().ink } else { t().muted },
     );
 
     let mode_idx = (f.mode.value().max(0) as usize).min(spec.modes.len() - 1);
@@ -288,37 +280,33 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(spec.mode_hints[mode_idx]);
     let mode_fill = if open {
-        MINT
+        t().chosen
     } else if mode_resp.hovered() {
-        GRID
-    } else if on {
-        BG
+        t().hover
     } else {
-        dim(BG, false)
+        t().button
     };
-    let mode_stroke = if on || open || mode_resp.hovered() {
-        INK
-    } else {
-        dim(INK, false)
-    };
-    ui.painter().rect_filled(mode_rect, 8, mode_fill);
-    ui.painter().rect_stroke(
-        mode_rect,
-        8,
-        Stroke::new(1.7, mode_stroke),
-        StrokeKind::Inside,
-    );
+    let lit = on || open || mode_resp.hovered();
+    let mode_ink = dim(t().on(mode_fill), lit);
+    let round = t().round(8);
+    ui.painter()
+        .rect_filled(mode_rect, round, dim(mode_fill, lit));
+    if t().outline > 0. {
+        let edge = Stroke::new(1.7 * t().outline / 2., dim(t().line, lit));
+        ui.painter()
+            .rect_stroke(mode_rect, round, edge, StrokeKind::Inside);
+    }
     ui.painter().text(
         pos2(mode_rect.left() + 10., mode_rect.center().y),
         Align2::LEFT_CENTER,
         mode_label,
         FontId::monospace(10.5),
-        mode_stroke,
+        mode_ink,
     );
     caret(
         ui,
         pos2(mode_rect.right() - 12., mode_rect.center().y),
-        mode_stroke,
+        mode_ink,
     );
     if mode_resp.clicked() {
         st.mode_menu = if open { None } else { Some(slot) };
@@ -344,7 +332,7 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         r.left() + 14.,
         r.right() - 14.,
         r.top() + 322.,
-        INK.gamma_multiply(if on { 0.4 } else { 0.25 }),
+        t().ink.gamma_multiply(if on { 0.4 } else { 0.25 }),
     );
 
     // 2x2 grid of medium knobs: k2, k3 on row 1; k4, Mix on row 2.
@@ -410,29 +398,28 @@ fn strip(ui: &mut Ui, page: &Page, st: &mut State, r: Rect, slot: usize, fx: usi
         } else {
             "Turn this effect on"
         });
+    let now = if on { t().chosen } else { t().button };
     let fill = if resp.is_pointer_button_down_on() {
-        MINT
+        t().chosen
     } else if resp.hovered() {
-        (if on { MINT } else { BG }).gamma_multiply(0.95)
-    } else if on {
-        MINT
+        now.gamma_multiply(0.95)
     } else {
-        BG
+        now
     };
-    surface(ui, btn_rect, 8, fill);
+    raised(ui, btn_rect, 8, fill);
     let label = if on { "ON" } else { "OFF" };
     let dot_at = btn_rect.center() - vec2(12., 0.);
     if on {
-        ui.painter().circle_filled(dot_at, 3.4, GREEN);
+        ui.painter().circle_filled(dot_at, 3.4, t().lamp);
     }
     ui.painter()
-        .circle_stroke(dot_at, 3.4, Stroke::new(1.2, INK));
+        .circle_stroke(dot_at, 3.4, Stroke::new(1.2, t().on(fill)));
     ui.painter().text(
         btn_rect.center() + vec2(6., 0.),
         Align2::CENTER_CENTER,
         label,
         FontId::monospace(10.),
-        INK,
+        t().on(fill),
     );
     if resp.clicked() {
         change(page.setter, &f.on, !on);
@@ -508,61 +495,26 @@ fn fx_knob<P: Param>(
     }
 
     let v = p.unmodulated_normalized_value();
-    let start = std::f32::consts::PI * 0.75;
-    let sweep = std::f32::consts::PI * 1.5;
-    let dot_r = radius + if big { 7. } else { 5.5 };
-    let arc_r = radius + if big { 5. } else { 4. };
-    let ink = dim(INK, on);
-    let arc_col = dim(color, on);
-
-    let arc = |amount: f32, r: f32| -> Vec<Pos2> {
-        let segs = if big { 28 } else { 20 };
-        (0..=segs)
-            .map(|i| {
-                let a = start + sweep * amount * i as f32 / segs as f32;
-                center + vec2(a.cos(), a.sin()) * r
-            })
-            .collect()
+    let shape = if big {
+        theme::KnobShape {
+            radius,
+            ticks: (radius + 7., 24, 0.95),
+            arc: (radius + 5., 28, 4.4, 2.4),
+            edge: 2.,
+            pointer: (radius * 0.54, radius * 0.86, 3.3),
+        }
+    } else {
+        theme::KnobShape {
+            radius,
+            ticks: (radius + 5.5, 18, 0.8),
+            arc: (radius + 4., 20, 3.6, 2.),
+            edge: 1.7,
+            pointer: (radius * 0.54, radius * 0.86, 2.6),
+        }
     };
-    let n_dots = if big { 24 } else { 18 };
-    for i in 0..=n_dots {
-        let a = start + sweep * i as f32 / n_dots as f32;
-        ui.painter().circle_filled(
-            center + vec2(a.cos(), a.sin()) * dot_r,
-            if big { 0.95 } else { 0.8 },
-            ink,
-        );
-    }
-    ui.painter().add(Shape::line(
-        arc(v.max(0.001), arc_r),
-        Stroke::new(if big { 4.4 } else { 3.6 }, ink),
-    ));
-    ui.painter().add(Shape::line(
-        arc(v.max(0.001), arc_r),
-        Stroke::new(if big { 2.4 } else { 2.0 }, arc_col),
-    ));
-    ui.painter().circle_filled(
-        center + vec2(1., 2.),
-        radius,
-        Color32::from_black_alpha(if on { 28 } else { 14 }),
-    );
-    ui.painter().circle_filled(center, radius, PANEL);
-    ui.painter().circle_stroke(
-        center - vec2(0.5, 0.5),
-        radius - 2.,
-        Stroke::new(1., Color32::from_white_alpha(if on { 150 } else { 90 })),
-    );
-    ui.painter()
-        .circle_stroke(center, radius, Stroke::new(if big { 2. } else { 1.7 }, ink));
-    let a = start + sweep * v;
-    let dir = vec2(a.cos(), a.sin());
-    ui.painter().line_segment(
-        [
-            center + dir * (radius * 0.54),
-            center + dir * (radius * 0.86),
-        ],
-        Stroke::new(if big { 3.3 } else { 2.6 }, ink),
-    );
+    let tint = (on, |c| dim(c, on));
+    theme::knob(ui.painter(), center, &shape, v, color, tint);
+    let ink = dim(t().ink, on);
 
     let label_y = center.y + radius + if big { 17. } else { 13. };
     ui.painter().text(
@@ -574,21 +526,14 @@ fn fx_knob<P: Param>(
     );
     let pill_y = label_y + if big { 21. } else { 17. };
     let value_rect = Rect::from_center_size(pos2(center.x, pill_y), pill_size);
-    let pill_fill = dim(Color32::from_rgb(229, 255, 225), on);
-    let pill_border = dim(GREEN, on);
-    ui.painter().rect_filled(value_rect, 7, pill_fill);
-    ui.painter().rect_stroke(
-        value_rect,
-        7,
-        Stroke::new(1.2, pill_border),
-        StrokeKind::Inside,
-    );
+    let (fill, line) = (dim(t().value, on), dim(t().value_line, on));
+    theme::value_box(ui.painter(), value_rect, fill, line);
     ui.painter().text(
         value_rect.center(),
         Align2::CENTER_CENTER,
         p.normalized_value_to_string(v, true),
         FontId::monospace(if big { 10.8 } else { 9.8 }),
-        ink,
+        dim(t().on(t().value), on),
     );
 
     response.on_hover_text(format!(
@@ -596,78 +541,19 @@ fn fx_knob<P: Param>(
     ));
 }
 
-/// Custom GENDY-styled mode dropdown menu (never a system/framework default popup).
+/// The menu of an effect's modes.
 fn mode_menu(ui: &Ui, page: &Page, st: &mut State, strip_rect: Rect, fx: usize) {
     let spec = &SPECS[fx];
     let f = &page.p.fx[fx];
     let now = (f.mode.value().max(0) as usize).min(spec.modes.len() - 1);
-
-    let row_h = 26.;
-    let pad = 6.;
-    let w = strip_rect.width() - 24.;
-    let h = pad * 2. + row_h * spec.modes.len() as f32;
-    let anchor = mode_rect(strip_rect);
-    let screen = ui.ctx().screen_rect();
-    let x = anchor
-        .left()
-        .min(screen.right() - 12. - w)
-        .max(screen.left() + 12.);
-    let y = (anchor.bottom() + 4.)
-        .min(screen.bottom() - 12. - h)
-        .max(screen.top() + 12.);
-    let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-
-    let mut picked = None;
-    Area::new(Id::new("gendy-fx-mode-menu"))
-        .order(Order::Foreground)
-        .fixed_pos(r.min)
-        .show(ui.ctx(), |ui| {
-            let _ = ui.allocate_exact_size(r.size(), Sense::click());
-            let painter = ui.painter();
-            painter.rect_filled(r.translate(vec2(3., 3.)), 10, Color32::from_black_alpha(48));
-            painter.rect_filled(r, 10, BG);
-            painter.rect_stroke(r, 10, Stroke::new(2., INK), StrokeKind::Inside);
-
-            for (i, &name) in spec.modes.iter().enumerate() {
-                let rr = Rect::from_min_size(
-                    r.min + vec2(pad, pad + row_h * i as f32),
-                    vec2(w - pad * 2., row_h),
-                );
-                let resp = ui
-                    .interact(rr, Id::new("gendy-fx-mode-item").with(i), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(spec.mode_hints[i]);
-                let sel = i == now;
-                if sel {
-                    ui.painter().rect_filled(rr, 7, MINT);
-                    ui.painter()
-                        .rect_stroke(rr, 7, Stroke::new(1.4, INK), StrokeKind::Inside);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rr, 7, GRID);
-                }
-                ui.painter().text(
-                    pos2(rr.left() + 10., rr.center().y),
-                    Align2::LEFT_CENTER,
-                    name,
-                    FontId::monospace(11.),
-                    INK,
-                );
-                if resp.clicked() {
-                    picked = Some(i);
-                }
-            }
-        });
-
-    let outside = ui.input(|i| {
-        i.pointer.any_click()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|p| !r.contains(p) && !anchor.contains(p))
-    });
-    if let Some(i) = picked {
-        change(page.setter, &f.mode, i as i32);
-        st.mode_menu = None;
-    } else if outside {
-        st.mode_menu = None;
+    let modes = spec.modes.iter().zip(spec.mode_hints);
+    let names: Vec<(&str, &str)> = modes.map(|(name, hint)| (*name, *hint)).collect();
+    match choose_from(ui, "gendy-fx-mode-menu", mode_rect(strip_rect), &names, now) {
+        Choice::Open => {}
+        Choice::Closed => st.mode_menu = None,
+        Choice::Picked(i) => {
+            change(page.setter, &f.mode, i as i32);
+            st.mode_menu = None;
+        }
     }
 }

@@ -52,6 +52,9 @@ fn modulated_oscillators_are_cleaner_than_at_eight_times_without_band_limiting()
             ratio: 1.,
             coefficient: 0.37,
             mode,
+            kind: crate::Interaction::Fm,
+            amount: 1.,
+            gain: 1.,
         };
         let mut decimator = Decimator::new();
         let mut next = |s: &Settings| {

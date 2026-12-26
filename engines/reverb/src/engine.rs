@@ -179,6 +179,11 @@ impl Engine {
         }
     }
 
+    /// `n` samples of silence, once the tail has gone: only what moves by itself moves on.
+    pub fn idle(&mut self, n: usize) {
+        self.modes.idle(self.now, n);
+    }
+
     /// Block-process stereo frames in chunks of up to `BLK` (32) samples, using cache-hot
     /// line-major FDN / Early / Allpass streaming.
     pub fn process_block(&mut self, buf: &mut [[f32; 2]], c: &Controls) {
