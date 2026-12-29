@@ -19,3 +19,7 @@ The window is no longer worked out and drawn on every tick of its timer (66 time
 # Triangles patch
 
 `src/renderer/opengl/triangles.rs` stands in for `Context::tessellate`: a shape that is the same as in the last picture keeps its triangles, only the others are worked out again. The result is vertex for vertex what egui makes (tested). About a third fewer instructions while notes play. Only OpenGL, which is what GENDY uses.
+
+# Letters patch
+
+2026-12-29: `src/renderer/opengl/renderer.rs` sends the whole sheet of letters to the graphics card once more, a moment after letters were added to it. In 1 of about 130 openings of a window on a Mac the added letters never showed (the digits of a new preset's values were missing for as long as the window was open). The cause is not known; every upload that was read back was complete. Tested by throwing the uploads away on purpose: the letters are back within a second.
