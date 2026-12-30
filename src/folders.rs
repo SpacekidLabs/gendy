@@ -1,7 +1,7 @@
-//! Where presets are kept, the same folder for every host, and how a file is saved.
+//! Where presets are kept, the same folder for every host.
 
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 /// An absolute path from the environment.
 pub fn env_path(name: &str) -> Option<PathBuf> {
@@ -89,19 +89,6 @@ pub fn windows_reserved(stem: &str) -> bool {
     numbered || matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
 }
 
-/// Written beside the target first, so a failed save leaves the old file whole.
-pub fn write_whole(path: &Path, text: &str) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let partial = path.with_extension("partial");
-    fs::write(&partial, text)
-        .and_then(|_| fs::rename(&partial, path))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&partial);
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,18 +157,5 @@ mod tests {
         for name in ["Console", "COM", "COM10", "Null", "_CON", "Rain", ""] {
             assert!(!windows_reserved(name), "{name}");
         }
-    }
-
-    #[test]
-    fn a_failed_save_keeps_the_old_file() {
-        let dir = temp("save");
-        let file = dir.join("a.x");
-        write_whole(&file, "one").unwrap();
-        write_whole(&file, "two").unwrap();
-        // The new file can't be written: a folder is in its place.
-        fs::create_dir(dir.join("a.partial")).unwrap();
-        assert!(write_whole(&file, "three").is_err());
-        assert_eq!(fs::read_to_string(&file).unwrap(), "two");
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

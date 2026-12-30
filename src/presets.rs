@@ -167,6 +167,7 @@ pub struct Bank {
     old: Vec<PathBuf>,
 }
 impl Bank {
+    #[cfg(test)]
     pub fn new(folder: PathBuf) -> Self {
         Self {
             folder,
