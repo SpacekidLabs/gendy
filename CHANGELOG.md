@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 (2026-12-30)
+
+Fixes only. The sound is the same, and your projects and presets work as before.
+
+- In the AU (Logic Pro, GarageBand, Ableton Live), the DAW now shows the right knob values after a project loads. Before, it could show the ones from before. The sound was right all along.
+- On rare occasions, letters or digits in the window could stay invisible. They now come back by themselves.
+
 ## 1.3.0 (2026-12-26)
 
 Four new ways for the two oscillators to meet, 16 notes at once, a volume envelope with Decay and Sustain, six themes, and much less CPU. Sessions, presets and automation from 1.2.2 work as before.
