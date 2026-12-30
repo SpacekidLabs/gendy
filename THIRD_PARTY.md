@@ -9,7 +9,7 @@
 - nih_plug_egui: ISC, vendored from `de421011f41a6d10fc8c7a6084e4f4dee0143683` with local resize fixes. See `vendor/nih_plug_egui/LICENSE` and `vendor/nih_plug_egui/GENDY-PATCH.md`.
 - Space Mono 400 (latin subset), by Colophon Foundry: `assets/fonts/space-mono-latin-400-normal.ttf`, built into the editor for the SpaceKidLabs logo. SIL Open Font License 1.1 (https://openfontlicense.org/open-font-license-official-text/).
 - serde_json: MIT / Apache-2.0.
-- baseview: MIT / Apache-2.0.
+- baseview: MIT / Apache-2.0, vendored from `9a0b42c09d712777b2edb4c5e0cb6baf21e988f0` with local fixes. See `vendor/baseview/PATCH.md`.
 - The pinned `vst3-sys` bindings and their SDK licensing impose GPL-3.0 requirements on this build; this project therefore uses GPL-3.0-or-later. Do not assume a later SDK licensing change applies to the pinned bindings.
 - CLAP bindings: MIT / Apache-2.0.
 - The AU (macOS only): the `clap-wrapper` crate 0.3.1 (MIT / Apache-2.0), which compiles free-audio clap-wrapper (MIT), the CLAP headers (MIT), Apple's AudioUnitSDK (Apache-2.0), fmt (MIT) and ghc::filesystem (MIT).

@@ -1,6 +1,10 @@
 //! User presets: one small JSON file per sound, in a folder of their own. Only the editor
 //! reads and writes them, never the audio thread.
-use crate::{sound::Value, GendyParams};
+use crate::{
+    folders::{self, env_path},
+    sound::Value,
+    GendyParams,
+};
 use gendy_dsp::{factory_preset, Settings, FACTORY_NAMES};
 use nih_plug::prelude::*;
 use serde_json::{json, Map, Value as Json};
@@ -171,38 +175,34 @@ impl Bank {
     }
     /// Apart from the plugin, so an update never touches it.
     pub fn of_the_user() -> Self {
-        let var = |name: &str| {
-            std::env::var_os(name)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-        };
-        let home = var("HOME");
-        #[cfg(target_os = "windows")]
-        {
+        let mut places = Self::user_places().into_iter();
+        Self {
+            folder: places.next().unwrap_or_default(),
+            old: places.collect(),
+        }
+    }
+    /// The folder to save in, then the ones that are only read. None without a home folder.
+    fn user_places() -> Vec<PathBuf> {
+        let home = env_path("HOME");
+        if cfg!(target_os = "windows") {
+            let data = env_path("APPDATA")
+                .or_else(|| env_path("USERPROFILE").map(|p| p.join("AppData").join("Roaming")));
             // Windows sets no HOME: GENDY 1.1.0 and older saved into the temp folder there.
-            let data = var("APPDATA")
-                .or_else(|| var("USERPROFILE").map(|p| p.join("AppData").join("Roaming")))
-                .unwrap_or_else(std::env::temp_dir);
             let before = home.unwrap_or_else(std::env::temp_dir);
-            Self {
-                folder: data.join("SpaceKidLabs").join("GENDY").join("Presets"),
-                old: vec![before.join(".local/share/GENDY/Presets")],
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let home = home.unwrap_or_else(std::env::temp_dir);
-            Self::new(home.join("Library/Application Support/GENDY/Presets"))
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
+            data.map(|d| d.join("SpaceKidLabs").join("GENDY").join("Presets"))
+                .into_iter()
+                .chain([before.join(".local/share/GENDY/Presets")])
+                .collect()
+        } else if cfg!(target_os = "macos") {
+            home.map_or(Vec::new(), |h| {
+                folders::mac(&h, "Library/Application Support/GENDY/Presets")
+            })
+        } else {
             // Like the other SpaceKidLabs tools; GENDY 1.1.6 and older used ~/.local/share/GENDY.
-            let home = home.unwrap_or_else(std::env::temp_dir);
-            let data = var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
-            Self {
-                folder: data.join("SpaceKidLabs").join("GENDY").join("Presets"),
-                old: vec![home.join(".local/share/GENDY/Presets")],
-            }
+            folders::linux("SpaceKidLabs/GENDY/Presets")
+                .into_iter()
+                .chain(home.map(|h| h.join(".local/share/GENDY/Presets")))
+                .collect()
         }
     }
     pub fn folder(&self) -> &Path {
@@ -238,6 +238,10 @@ impl Bank {
         {
             return Err(r#"A name can't start with a dot or contain / \ : * ? " < > |"#.into());
         }
+        // Only there: a preset saved under such a name on a Mac or Linux still shows on it.
+        if cfg!(windows) && folders::windows_reserved(name) {
+            return Err(format!("Windows can't use “{name}” as a name."));
+        }
         Ok(name.to_owned())
     }
     /// Names, sorted. Empty when nothing has been saved yet.
@@ -264,6 +268,9 @@ impl Bank {
         let name = Self::check_name(name)?;
         if !replace && self.exists(&name) {
             return Err("There is already a preset with this name.".into());
+        }
+        if self.folder.as_os_str().is_empty() {
+            return Err("Couldn't save: there is no home folder.".into());
         }
         let write = || -> io::Result<()> {
             fs::create_dir_all(&self.folder)?;
@@ -641,5 +648,15 @@ mod tests {
         let mut other = mine;
         other[0].normalized += 0.01;
         assert!(!sound::matches(&other));
+    }
+
+    #[test]
+    fn without_a_home_folder_nothing_is_saved_elsewhere() {
+        let nowhere = Bank::new(PathBuf::new());
+        assert!(nowhere.names().is_empty());
+        assert!(nowhere
+            .save("x", &json!({}), false)
+            .unwrap_err()
+            .contains("no home folder"));
     }
 }

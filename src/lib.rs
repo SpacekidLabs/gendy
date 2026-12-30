@@ -10,6 +10,7 @@ mod detail;
 mod dice;
 mod drone;
 mod editor;
+mod folders;
 #[allow(dead_code)]
 pub mod fx;
 mod fx_page;
